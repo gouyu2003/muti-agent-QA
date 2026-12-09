@@ -7,11 +7,11 @@ from src.runtime.specs import StrictSpec
 from src.runtime.protocols import Slot, Limits, Stage, CAPABILITIES, ProtocolSpec, protocol_templates_v1
 
 KINDS = [*CAPABILITIES, 'answer']
-CONDITIONS = ['always', 'verified', 'unverified', 'lead_dispatch', 'lead_review', 'fallback', 'insufficient_retry', 'conflict_retry']
+CONDITIONS = ['always', 'verified', 'unverified', 'lead_dispatch', 'lead_review', 'fallback', 'insufficient_retry', 'conflict_retry', 'debate_continue']
 
 
 class TransitionV2(StrictSpec):
-    condition: Literal['always', 'verified', 'unverified', 'lead_dispatch', 'lead_review', 'fallback', 'insufficient_retry', 'conflict_retry'] = 'always'
+    condition: Literal['always', 'verified', 'unverified', 'lead_dispatch', 'lead_review', 'fallback', 'insufficient_retry', 'conflict_retry', 'debate_continue'] = 'always'
     target: str = Field(pattern=r'^(END|[A-Za-z][A-Za-z0-9_-]{0,63})$')
 
 
@@ -65,11 +65,19 @@ class ProtocolSpecV2(StrictSpec):
                 raise ValueError('条件路由需要唯一 fallback，不能混用 always。')
             allowed = {'always', 'fallback'}
             if s.kind == 'lead': allowed |= {'lead_dispatch', 'lead_review'}
+            if self.family == 'debate' and s.kind == 'revise':
+                allowed.add('debate_continue')
             if s.kind == 'review':
                 allowed |= {'verified', 'unverified'}
                 if self.family == 'pipeline': allowed |= {'insufficient_retry', 'conflict_retry'}
             if not set(names) <= allowed: raise ValueError('阶段不支持所选路由规则。')
             if any(r.target not in stages.keys() | {'END'} for r in s.routes): raise ValueError('路由目标不存在。')
+            if 'debate_continue' in names:
+                targets = {r.condition: stages.get(r.target) for r in s.routes}
+                critique, review = targets['debate_continue'], targets['fallback']
+                if (not critique or critique.kind != 'critique' or critique.stage_id not in s.reads
+                        or critique.max_visits != s.max_visits or not review or review.kind != 'review'):
+                    raise ValueError('辩论轮次必须返回本轮读取的质疑阶段（轮次上限相同），完成后进入审核。')
             for r in s.routes:
                 if r.target == 'END' and s.kind not in ('review', 'answer'):
                     raise ValueError('只有最终作答或审核阶段可以正常结束。')
@@ -80,7 +88,12 @@ class ProtocolSpecV2(StrictSpec):
         if self.family in ('lead', 'debate'):
             raw = self.model_dump(exclude={'retry_limits'})
             raw['language_version'] = '1'
-            for s in raw['stages']: s['max_visits'] = min(s['max_visits'], 5)
+            for s in raw['stages']:
+                s['max_visits'] = min(s['max_visits'], 5)
+                if any(r['condition'] == 'debate_continue' for r in s['routes']):
+                    # V1 checks the required path to final review; V2 checks the round edge above.
+                    review = next(r['target'] for r in s['routes'] if r['condition'] == 'fallback')
+                    s['routes'] = [dict(condition='always', target=review)]
             ProtocolSpec.model_validate(raw)
         else:
             kinds = [s.kind for s in self.stages]
@@ -134,12 +147,28 @@ def templates_v2():
         entry_stage='plan', stages=[dict(stage_id='plan', kind='plan', slot='planner', routes=[dict(target='opinions')]),
             dict(stage_id='opinions', kind='propose', slot='experts', reads=['plan'], routes=[dict(target='review')]),
             dict(stage_id='review', kind='review', slot='reviewer', reads=['plan', 'opinions'], routes=[dict(target='END')])]))
+    lead, debate = old['lead']['spec'], old['debate']['spec']
+    for spec in (lead, debate):
+        entry = spec['entry_stage']
+        spec['slots'] = {k: deepcopy(fixed['spec']['slots'][k]) for k in ('planner', 'retriever')} | spec['slots']
+        plan, retrieve = deepcopy(fixed['spec']['stages'][:2])
+        retrieve['routes'][0]['target'] = entry
+        spec['entry_stage'] = 'plan'
+        spec['stages'][:0] = [plan, retrieve]
+        for stage in spec['stages'][2:]:
+            if stage['kind'] != 'dispatch':
+                stage['reads'][:0] = ['plan', 'retrieve']
+    _, _, _, critique, revise, review = debate['stages']
+    critique.update(max_visits=1)
+    revise.update(max_visits=1, routes=[dict(condition='debate_continue', target='critique'),
+                                       dict(condition='fallback', target='review')])
+    review.update(max_visits=1, routes=[dict(condition='always', target='END')])
     results = [fixed, feedback, solo, team, old['lead'], old['debate']]
     for t in results:
         t['spec'] = ProtocolSpecV2.model_validate(t['spec']).model_dump()
         t['description'] = {'pipeline': '规划、检索、审核，一次审核后结束。', 'pipeline_feedback': '证据不足补检索，证据冲突重规划。',
             'single_expert': '一个专家独立检索、作答并校验引用。', 'multi_expert': '独立专家串行或并行作答，汇合后统一审核。',
-            'lead': '主导者选择专家并分派具体任务，汇总后审核。', 'debate': '独立提案、质疑、修订与裁决。'}[t['template_id']]
+            'lead': '规划与初检后，主导者按证据缺口分派任务或汇总审核。', 'debate': '共享初检证据，独立提案，按轮质疑与修订，最后裁决。'}[t['template_id']]
     return results
 
 
@@ -154,5 +183,6 @@ def language_capabilities():
             family_min_stages={'pipeline': 3, 'single_expert': 1, 'multi_expert': 2, 'lead': 3, 'debate': 4},
             parallel_kinds=['propose', 'dispatch', 'critique', 'revise'], final_kinds=['review'] + (['answer'] if 'answer' in kinds else []),
             conditions_by_kind={kind: ['always', 'fallback'] + (['lead_dispatch', 'lead_review'] if kind == 'lead' else
-                ['verified', 'unverified'] + (['insufficient_retry', 'conflict_retry'] if 'insufficient_retry' in conditions else []) if kind == 'review' else []) for kind in kinds})
+                ['verified', 'unverified'] + (['insufficient_retry', 'conflict_retry'] if 'insufficient_retry' in conditions else []) if kind == 'review' else
+                ['debate_continue'] if kind == 'revise' and 'debate_continue' in conditions else []) for kind in kinds})
     return {'1': entry(v1_kinds, v1_conditions, 2, 5), '2': entry(KINDS, CONDITIONS, 1, 12)}

@@ -15,7 +15,7 @@ def create(workspace, template, patch=None, draft=False):
     release = workspace[0].publish(protocol['protocol_id'], 1)
     agents, bindings = [], {}
     for slot, contract in spec['slots'].items():
-        count = max(contract['minimum'], min(2, contract['maximum'])) if contract['role'] == 'expert' else 1
+        count = 2 if template == 'multi_expert' and contract['role'] == 'expert' else contract['minimum']
         bindings[slot] = [f'{slot}_{i}' for i in range(count)]
         agents.extend(instance(contract['role'], key) for key in bindings[slot])
     item = workspace[1].create(dict(name=template, agents=agents, protocol_ref=dict(protocol_id=release['protocol_id'],
@@ -34,13 +34,50 @@ def test_six_templates_save_publish_and_execute(workspace, tmp_path, monkeypatch
     detail = execute(workspace, item, tmp_path)
     assert detail.run.status == 'completed'
     assert detail.run.final_state.get('answer')
-    calls = list(detail.run.final_state['protocol_calls'].values())
+    calls = sorted(detail.run.final_state['protocol_calls'].values(), key=lambda call: call['invocation_index'])
     assert all(c['status'] == 'completed' for c in calls)
     if template == 'single_expert':
         assert len(calls) == 1 and calls[0]['kind'] == 'answer'
         assert detail.run.final_state['verified'] and detail.run.final_state['supporting_evidence']
     if template == 'multi_expert': assert len([c for c in calls if c['kind'] == 'review']) == 1
+    if template in ('lead', 'debate'):
+        assert [c['kind'] for c in calls[:2]] == ['plan', 'retrieve']
+        assert [c['kind'] for c in calls].count('review') == 1
     assert workspace[1].version(item['system_id'], 'v1') == frozen
+
+
+def test_lead_can_review_initial_evidence_and_retain_cited_candidate(workspace, tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    fake_pipeline(monkeypatch)
+    prompts = []
+
+    class Chat:
+        def invoke(self, prompt, **kwargs):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                ledger = json.loads(prompt.split('\n', 1)[1])
+                assert ledger['plan'][0]['id'] == 'sq_1'
+                assert ledger['completed_results'] == []
+                assert ledger['allowed_actions'] == ['dispatch', 'review']
+                group = ledger['evidence'][0]
+                result = dict(**reviewed(), supporting_evidence=[
+                    dict(sq_id=group['sq_id'], evidence_id=group['chunks'][0]['evidence_id'])])
+                result['summary'] = 'Chief of Protocol'
+            else:
+                assert 'best short English candidate' in prompt
+                result = dict(answer='无法判断', verified=False, failure_type='insufficient')
+            return SimpleNamespace(content=json.dumps(result))
+
+    monkeypatch.setattr('src.agents.answer_validator.default_llm', lambda _: Chat())
+    detail = execute(workspace, create(workspace, 'lead'), tmp_path)
+    assert detail.run.status == 'completed', detail.run.error
+    final = detail.run.final_state
+    calls = sorted(final['protocol_calls'].values(), key=lambda call: call['invocation_index'])
+    assert [c['kind'] for c in calls] == ['plan', 'retrieve', 'lead', 'review']
+    assert final['answer'] == 'Chief of Protocol'
+    assert final['supporting_evidence'] and not final['verified']
 
 
 @pytest.mark.parametrize('failure,expected,limit', [('insufficient', 'retrieve', 3), ('conflict', 'plan', 2)])

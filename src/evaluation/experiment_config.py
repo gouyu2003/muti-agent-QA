@@ -103,7 +103,7 @@ class ExperimentConfig(Strict):
     retrieval_retries: int = Field(default=3, ge=0, le=3)
     plan_retries: int = Field(default=2, ge=0, le=2)
     lead_rounds: int = Field(default=2, ge=1, le=4)
-    debate_rounds: int = Field(default=2, ge=1, le=5)
+    debate_rounds: int = Field(default=1, ge=1, le=5)
     limits: ExperimentLimits = Field(default_factory=ExperimentLimits)
     repeats: int = Field(default=1, ge=1, le=100)
     rotate_methods: bool = True

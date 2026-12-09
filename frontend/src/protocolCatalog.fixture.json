@@ -367,6 +367,16 @@
         "language_version": "2",
         "family": "lead",
         "slots": {
+          "planner": {
+            "role": "planner",
+            "minimum": 1,
+            "maximum": 1
+          },
+          "retriever": {
+            "role": "retriever",
+            "minimum": 1,
+            "maximum": 1
+          },
           "lead": {
             "role": "lead",
             "minimum": 1,
@@ -383,14 +393,54 @@
             "maximum": 1
           }
         },
-        "entry_stage": "coordinate",
+        "entry_stage": "plan",
         "stages": [
+          {
+            "stage_id": "plan",
+            "kind": "plan",
+            "slot": "planner",
+            "mode": "sequential",
+            "reads": [],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "retrieve"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "retrieve",
+            "kind": "retrieve",
+            "slot": "retriever",
+            "mode": "sequential",
+            "reads": [
+              "plan"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "coordinate"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
           {
             "stage_id": "coordinate",
             "kind": "lead",
             "slot": "lead",
             "mode": "sequential",
             "reads": [
+              "plan",
+              "retrieve",
               "work"
             ],
             "routes": [
@@ -439,6 +489,8 @@
             "slot": "reviewer",
             "mode": "sequential",
             "reads": [
+              "plan",
+              "retrieve",
               "work",
               "coordinate"
             ],
@@ -467,7 +519,7 @@
           "planning": 2
         }
       },
-      "description": "主导者选择专家并分派具体任务，汇总后审核。"
+      "description": "规划与初检后，主导者按证据缺口分派任务或汇总审核。"
     },
     {
       "template_id": "debate",
@@ -476,6 +528,16 @@
         "language_version": "2",
         "family": "debate",
         "slots": {
+          "planner": {
+            "role": "planner",
+            "minimum": 1,
+            "maximum": 1
+          },
+          "retriever": {
+            "role": "retriever",
+            "minimum": 1,
+            "maximum": 1
+          },
           "experts": {
             "role": "expert",
             "minimum": 2,
@@ -487,14 +549,55 @@
             "maximum": 1
           }
         },
-        "entry_stage": "initial",
+        "entry_stage": "plan",
         "stages": [
+          {
+            "stage_id": "plan",
+            "kind": "plan",
+            "slot": "planner",
+            "mode": "sequential",
+            "reads": [],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "retrieve"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "retrieve",
+            "kind": "retrieve",
+            "slot": "retriever",
+            "mode": "sequential",
+            "reads": [
+              "plan"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "initial"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
           {
             "stage_id": "initial",
             "kind": "propose",
             "slot": "experts",
             "mode": "parallel",
-            "reads": [],
+            "reads": [
+              "plan",
+              "retrieve"
+            ],
             "routes": [
               {
                 "condition": "always",
@@ -513,6 +616,8 @@
             "slot": "experts",
             "mode": "parallel",
             "reads": [
+              "plan",
+              "retrieve",
               "initial",
               "revise"
             ],
@@ -522,7 +627,7 @@
                 "target": "revise"
               }
             ],
-            "max_visits": 2,
+            "max_visits": 1,
             "on_limit": "review",
             "instructions": "",
             "share_evidence": true,
@@ -534,17 +639,23 @@
             "slot": "experts",
             "mode": "parallel",
             "reads": [
+              "plan",
+              "retrieve",
               "initial",
               "critique",
               "revise"
             ],
             "routes": [
               {
-                "condition": "always",
+                "condition": "debate_continue",
+                "target": "critique"
+              },
+              {
+                "condition": "fallback",
                 "target": "review"
               }
             ],
-            "max_visits": 2,
+            "max_visits": 1,
             "on_limit": "review",
             "instructions": "",
             "share_evidence": true,
@@ -556,23 +667,17 @@
             "slot": "reviewer",
             "mode": "sequential",
             "reads": [
+              "plan",
+              "retrieve",
               "revise"
             ],
             "routes": [
               {
-                "condition": "verified",
-                "target": "END"
-              },
-              {
-                "condition": "unverified",
-                "target": "critique"
-              },
-              {
-                "condition": "fallback",
+                "condition": "always",
                 "target": "END"
               }
             ],
-            "max_visits": 2,
+            "max_visits": 1,
             "on_limit": "END",
             "instructions": "",
             "share_evidence": true,
@@ -591,7 +696,7 @@
           "planning": 2
         }
       },
-      "description": "独立提案、质疑、修订与裁决。"
+      "description": "共享初检证据，独立提案，按轮质疑与修订，最后裁决。"
     }
   ],
   "capabilities": {
@@ -706,7 +811,8 @@
         "lead_review",
         "fallback",
         "insufficient_retry",
-        "conflict_retry"
+        "conflict_retry",
+        "debate_continue"
       ],
       "roles": [
         "planner",
@@ -795,7 +901,8 @@
         ],
         "revise": [
           "always",
-          "fallback"
+          "fallback",
+          "debate_continue"
         ],
         "lead": [
           "always",

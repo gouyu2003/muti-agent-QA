@@ -4,7 +4,7 @@ import re
 from types import SimpleNamespace
 import pytest
 
-from src.runtime.protocols import protocol_templates
+from src.runtime.protocols import protocol_templates, protocol_templates_v1
 from src.runtime.protocol_store import ProtocolStore
 from src.runtime.instances import templates
 from src.runtime.system_store import SystemStore, SystemFailure
@@ -31,7 +31,10 @@ def instance(role, key):
 
 def system(workspace, family='pipeline', patch=None, draft=False):
     protocols, systems = workspace
-    spec = deepcopy(next(t['spec'] for t in protocol_templates() if t['template_id'] == family))
+    # Exercise the pre-upgrade V2 Lead/Debate graphs that published snapshots can still contain.
+    catalog = protocol_templates() if family == 'pipeline' else protocol_templates_v1()
+    spec = deepcopy(next(t['spec'] for t in catalog if t['template_id'] == family))
+    spec['language_version'] = '2'
     if patch: patch(spec)
     protocol = protocols.save(dict(name='User protocol', spec=spec))
     release = protocols.publish(protocol['protocol_id'], 1)

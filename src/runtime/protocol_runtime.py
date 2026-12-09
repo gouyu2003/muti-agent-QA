@@ -111,11 +111,21 @@ def local_state(question, reads, share_evidence=True):
 def execute_phase(stage, agent_id, config, source, input_data, usage):
     local = local_state(input_data['question'], input_data['reads'], stage.share_evidence)
     local.update(input_data.get('retry_counters', {}))
+    shared = input_data.get('shared_protocol')
     if stage.instructions and stage.kind in ('plan', 'review'):
         config['model_config']['system_prompt'] += '\n本次阶段任务：' + stage.instructions
     if stage.kind == 'lead':
         from src.runtime.protocol_agents import lead_decision
-        return lead_decision(config, input_data, usage)
+        return lead_decision(config, input_data, usage, ledger=local if shared == 'lead' else None)
+    if shared == 'debate':
+        from src.runtime.protocol_agents import BEST_EFFORT_ANSWER, debate_message
+        if stage.kind == 'propose' and stage.share_evidence:
+            if stage.instructions:
+                config['model_config']['system_prompt'] += '\n本次阶段任务：' + stage.instructions
+            config['model_config']['system_prompt'] += '\n' + input_data['reasoning_instruction'] + '\n' + BEST_EFFORT_ANSWER
+            return answer_validator_fn(local, agent_config=config, usage_collector=usage, require_citations=True)
+        if stage.kind in ('critique', 'revise'):
+            return debate_message(stage, agent_id, config, input_data, local, usage)
     if stage.kind in ('propose', 'dispatch', 'critique', 'revise', 'answer', 'retrieve'):
         retriever = retriever_from_snapshot({'source': source, 'retrieval_mode': source.get('retrieval_mode')},
                                             remaining=usage.after_invoke if usage else None)
@@ -149,9 +159,24 @@ def execute_phase(stage, agent_id, config, source, input_data, usage):
         result['retrieved_evidence_chunks'] = deepcopy(result['evidence_chunks'])
         return result
     if stage.kind == 'review':
-        config['model_config']['system_prompt'] += '\n协作背景（观点不是事实证据）：' + json.dumps(input_data['reads'], ensure_ascii=False)
+        reads = input_data['reads']
+        collaboration = reads
+        if shared:
+            from src.runtime.protocol_agents import BEST_EFFORT_ANSWER, preserve_candidate, public_messages
+            collaboration = public_messages(reads, {'lead', 'dispatch', 'revise'})
+            local.pop('expert_results', None)
+            config['model_config']['system_prompt'] += '\n' + BEST_EFFORT_ANSWER
+        config['model_config']['system_prompt'] += '\n协作背景（观点不是事实证据）：' + json.dumps(collaboration, ensure_ascii=False)
         result = answer_validator_fn(local, agent_config=config, usage_collector=usage, require_citations=True)
-        revisions = [c['output'].get('answer', '').strip().casefold() for c in input_data['reads'] if c['kind'] == 'revise']
+        if shared == 'lead':
+            candidates = [{**c['output'], 'answer': c['output']['summary']} for c in reads
+                          if c['kind'] == 'lead' and c['output']['action'] == 'review']
+            preserve_candidate(result, local, candidates)
+        if shared == 'debate':
+            revisions_by_agent = sorted((c for c in reads if c['kind'] == 'revise'),
+                                        key=lambda c: (not c['output']['verified'], c['agent_id']))
+            preserve_candidate(result, local, [c['output'] for c in revisions_by_agent])
+        revisions = [c['output'].get('answer', '').strip().casefold() for c in reads if c['kind'] == 'revise']
         if revisions:
             result['consensus_status'] = 'agreement' if all(revisions) and len(set(revisions)) == 1 else 'disagreement' if any(revisions) else 'insufficient'
         return {**result, 'evidence_chunks': local['evidence_chunks'], 'sub_questions': local['sub_questions']}
@@ -173,6 +198,8 @@ def build_protocol_graph(context, usage):
         writer = get_stream_writer()
         round_no = state.get('stage_visits', {}).get(stage.stage_id, 0) + 1
         reads = latest_reads(state, stage, spec.language_version)
+        shared = (v2 and spec.family in ('lead', 'debate')
+                  and any(stages[key].kind == 'retrieve' for key in stage.reads))
         counters = {**{'retrieval_retry_count': 0, 'plan_retry_count': 0}, **state.get('retry_counters', {})}
         tasks = [{'agent_id': key, 'task_id': f'{stage.stage_id}_{round_no}_{i}', 'instruction': stage.instructions}
                  for i, key in enumerate(plan['bindings'][stage.slot])]
@@ -195,6 +222,15 @@ def build_protocol_graph(context, usage):
                             task_id=task['task_id'], kind=stage.kind, agent_name=config['agent_name'], agent_type=config['role'])
             input_data = dict(question=state['question'], task=deepcopy(task), reads=deepcopy(reads))
             if v2: input_data['retry_counters'] = dict(counters)
+            if shared:
+                input_data['shared_protocol'] = spec.family
+                if spec.family == 'debate' and stage.kind == 'propose':
+                    perspectives = (
+                        'Trace the sub-questions forward. Link each supported fact to the next hop and derive a direct answer.',
+                        'Work backward from plausible candidates. Check ambiguous entity names, dates and conditions, and rule out distractors.',
+                        'Cross-check the decisive relations from separate passages. Test plausible alternatives against each required hop.',
+                    )
+                    input_data['reasoning_instruction'] = perspectives[plan['bindings'][stage.slot].index(agent_id)]
             if not stage.share_evidence:
                 for read in input_data['reads']:
                     for field in ('evidence_chunks', 'supporting_evidence'): read['output'].pop(field, None)
@@ -268,6 +304,7 @@ def build_protocol_graph(context, usage):
                 or (route.condition == 'unverified' and result.get('verified') is not True)
                 or (route.condition == 'lead_dispatch' and result.get('action') == 'dispatch')
                 or (route.condition == 'lead_review' and result.get('action') == 'review')
+                or (v2 and route.condition == 'debate_continue' and round_no < stage.max_visits)
                 or (v2 and route.condition == 'insufficient_retry' and not result.get('verified') and result.get('failure_type') == 'insufficient' and counters['retrieval_retry_count'] < spec.retry_limits.retrieval)
                 or (v2 and route.condition == 'conflict_retry' and not result.get('verified') and result.get('failure_type') == 'conflict' and counters['plan_retry_count'] < spec.retry_limits.planning))
             if match:

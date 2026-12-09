@@ -84,9 +84,9 @@ def legacy_instances(snapshot: dict) -> list[dict]:
         for key, config in snapshot['agents'].items()]
 
 
-def validate_instances(raw: list[dict], previous: list[dict] | None = None) -> list[AgentInstance]:
-    if not 1 <= len(raw) <= 5:
-        raise ValueError('每套系统需要 1～5 个智能体实例。')
+def validate_instances(raw: list[dict], previous: list[dict] | None = None, *, max_instances: int = 5) -> list[AgentInstance]:
+    if not 1 <= len(raw) <= max_instances:
+        raise ValueError(f'每套系统需要 1～{max_instances} 个智能体实例。')
     agents = [AgentInstance.model_validate(item) for item in raw]
     ids = [a.agent_id for a in agents]
     if len(set(ids)) != len(ids):

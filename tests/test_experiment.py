@@ -49,7 +49,7 @@ def fake_phases(monkeypatch, *, fail=False, interrupt_after=None):
         if stage.kind == 'plan':
             return {'sub_questions': [dict(id='sq_1', question=inputs['question'], keywords=['Cedar'], depends_on=[])]}
         if stage.kind == 'lead':
-            if inputs['reads']:
+            if any(call['kind'] == 'dispatch' for call in inputs['reads']):
                 return dict(action='review', tasks=[], summary='Northbridge', reason='done')
             return dict(action='dispatch', tasks=[dict(task_id='work_1', agent_id='experts_0', instruction='Locate Cedar Institute')], reason='chosen')
         if source:
@@ -104,10 +104,66 @@ def test_six_real_graphs_and_label_boundary(config, monkeypatch, tmp_path, metho
     if method == 'single_rag': assert kinds == ['answer']
     if method == 'multi_expert': assert kinds.count('review') == 1 and kinds.count('propose') == 2
     if method == 'lead':
+        assert kinds[:2] == ['plan', 'retrieve'] and kinds.count('review') == 1
         assert [c[1] for c in calls if c[0] == 'dispatch'] == ['experts_0']
     if method == 'debate':
-        assert kinds == ['propose'] * 2 + ['critique'] * 2 + ['revise'] * 2 + ['review']
-        assert all(not c[2]['reads'] for c in calls if c[0] == 'propose')
+        assert kinds == ['plan', 'retrieve'] + ['propose'] * 2 + ['critique'] * 2 + ['revise'] * 2 + ['review']
+        assert all([r['kind'] for r in c[2]['reads']] == ['plan', 'retrieve'] for c in calls if c[0] == 'propose')
+
+
+@pytest.mark.parametrize('rounds,mode', [(1, 'sequential'), (2, 'parallel')])
+def test_debate_shares_one_retrieval_and_reviews_once(config, tmp_path, monkeypatch, rounds, mode):
+    import re
+    from types import SimpleNamespace
+
+    config.debate_rounds = rounds
+    config.execution_mode = mode
+    class Chat:
+        def __init__(self, agent):
+            self.agent = agent
+
+        def invoke(self, prompt, **kwargs):
+            if self.agent['role'] == 'planner':
+                result = dict(sub_questions=[dict(id='sq_1', question='Where is Cedar Institute?',
+                                                  keywords=['Cedar'], depends_on=[])])
+            elif self.agent['role'] == 'answer_validator':
+                result = dict(answer='无法判断', verified=False, failure_type='insufficient')
+            elif '\n{"stage":' in prompt:
+                request = json.loads(prompt[prompt.index('\n{"stage":') + 1:])
+                if request['stage'] == 'critique':
+                    result = dict(critiques=[dict(target_call_id=key, stance='agree', issue='The citation supports it.')
+                                             for key in request['target_call_ids']], summary='Grounded candidate.')
+                else:
+                    result = dict(answer='', verified=False, failure_type='insufficient',
+                                  responses=[dict(critique_call_id=key, accepted=True, response='Citation checked.')
+                                             for key in request['incoming_critique_call_ids']],
+                                  change_note='Remaining uncertainty.', verification_note='One link is uncertain.')
+            else:
+                refs = [json.loads(ref) for ref in re.findall(r'可直接复制的引用：(\{[^\n]+\})', prompt)]
+                assert refs and '各专家独立观点' not in prompt
+                expected = 'Trace the sub-questions forward' if self.agent['agent_id'] == 'experts_0' else 'Work backward'
+                assert expected in prompt
+                result = dict(answer='Northbridge', verified=True, failure_type='none', supporting_evidence=refs[:1])
+            return SimpleNamespace(content=json.dumps(result))
+
+    monkeypatch.setattr('src.agents.planner.default_llm', Chat)
+    monkeypatch.setattr('src.agents.answer_validator.default_llm', Chat)
+    prepare_data(config)
+    rows, _ = selected_data(config)
+    context = build_context(method_definition(config, 'debate'), rows[0], tmp_path, 'test', 'debate', 'test')
+    detail = RunService(SQLiteRunRepository(tmp_path / 'debate.sqlite3')).run(context)
+    assert detail.run.status == 'completed', detail.run.error
+    state = detail.run.final_state
+    calls = list(state['protocol_calls'].values())
+    assert [c['kind'] for c in calls if 'retrieved_evidence_chunks' in c['output']] == ['retrieve']
+    assert [c['kind'] for c in calls].count('review') == 1
+    revisions = [c for c in calls if c['kind'] == 'revise']
+    assert len(revisions) == 2 * rounds
+    assert all(c['output']['answer'] == 'Northbridge' for c in revisions)
+    assert detail.run.metrics.llm_call_count == 4 + 4 * rounds
+    assert state['answer'] == 'Northbridge' and state['supporting_evidence'] and not state['verified']
+    assert state['termination_reason'] == 'completed'
+    assert 'retrieval_without_new_evidence' not in score_detail(detail, rows[0])['labels']
 
 
 @pytest.mark.parametrize('status,failures,call_limit,expected_status,expected_calls', [

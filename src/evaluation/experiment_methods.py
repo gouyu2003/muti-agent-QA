@@ -78,8 +78,9 @@ def method_definition(config, method):
         stages['lead']['max_visits'] = config.lead_rounds + 1
         stages['dispatch']['max_visits'] = config.lead_rounds
     if method == 'debate':
-        for kind in ('critique', 'revise', 'review'):
+        for kind in ('critique', 'revise'):
             stages[kind]['max_visits'] = config.debate_rounds
+        stages['review']['max_visits'] = 1
     for instance in instances:
         role = instance['agent_type']
         instance['top_k'] = config.top_k
@@ -88,7 +89,9 @@ def method_definition(config, method):
         if instance.get('model_config'):
             instance['model_config'].update(model_name=config.model.name, temperature=config.model.temperature,
                                             max_tokens=config.model.max_tokens)
-    agents = validate_instances(instances)
+    # Benchmark snapshots bind the configured experts in addition to the shared planner and retriever.
+    max_instances = sum(slot['maximum'] for slot in spec['slots'].values()) if method in ('lead', 'debate') else 5
+    agents = validate_instances(instances, max_instances=max_instances)
     if method in ('multi_expert', 'lead', 'debate') and sum(a.agent_type == 'expert' for a in agents) != config.expert_count:
         raise ValueError('Published expert count does not match experiment configuration')
     for agent in agents:
