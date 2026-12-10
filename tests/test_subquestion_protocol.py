@@ -103,11 +103,11 @@ def mocked_models(monkeypatch, mixed=False, persist_gap=False):
     return queries, assessments, messages
 
 
-@pytest.mark.parametrize('variant,mixed', [('subquestion_adaptive', False), ('subquestion_adaptive_lead', True)])
+@pytest.mark.parametrize('variant,mixed', [('subquestion_adaptive_lead', False), ('subquestion_adaptive_lead', True)])
 def test_published_subquestion_routes_and_local_inputs(workspace, tmp_path, monkeypatch, variant, mixed):
     queries, assessments, messages = mocked_models(monkeypatch, mixed)
     item, release = publish(workspace, variant)
-    assert len(release['snapshot']['instances']) == (6 if mixed else 5)
+    assert len(release['snapshot']['instances']) == 6
     detail = execute(workspace, item, tmp_path)
     assert detail.run.status == 'completed', detail.run.error
     assert detail.run.final_state['verified']
@@ -133,7 +133,7 @@ def test_published_subquestion_routes_and_local_inputs(workspace, tmp_path, monk
 
 def test_missing_evidence_stops_after_one_lookup_without_debate(workspace, tmp_path, monkeypatch):
     queries, _, messages = mocked_models(monkeypatch, persist_gap=True)
-    item, _ = publish(workspace, 'subquestion_adaptive')
+    item, _ = publish(workspace, 'subquestion_adaptive_lead')
     detail = execute(workspace, item, tmp_path)
     assert detail.run.status == 'completed'
     decisions = [e.payload for e in detail.events if e.event_type=='route_decided' and e.payload['stage_id']=='diagnose']
@@ -162,7 +162,7 @@ def test_six_instance_release_runs_as_custom_evaluation_system(workspace, tmp_pa
 
 
 def test_experiment_cannot_bypass_scope_contract():
-    spec = deepcopy(next(t['spec'] for t in protocol_templates() if t['template_id']=='subquestion_adaptive'))
+    spec = deepcopy(next(t['spec'] for t in protocol_templates() if t['template_id']=='subquestion_adaptive_lead'))
     spec['stages'][4]['reads'].remove('diagnose')
     with pytest.raises(ValueError, match='读取范围'):
         parse_protocol(spec)

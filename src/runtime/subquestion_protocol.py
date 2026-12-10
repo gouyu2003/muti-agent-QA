@@ -57,26 +57,24 @@ def validate_graph(spec, stages):
 
 
 def templates():
-    for separate in (False, True):
-        slots = {
-            'planner': {'role': 'planner'},
-            'retriever': {'role': 'retriever'},
-            'experts': {'role': 'expert', 'minimum': 2, 'maximum': 2},
-            'reviewer': {'role': 'answer_validator'},
-        }
-        if separate:
-            slots['coordinator'] = {'role': 'lead'}
-        binding = dict(plan='planner', retrieve='retriever', supplement='retriever',
-                       diagnose='coordinator' if separate else 'reviewer', review='reviewer')
-        stages = [
-            dict(stage_id=kind, kind=kind, slot=binding.get(kind, 'experts'), reads=reads,
-                 max_visits=2 if kind == 'diagnose' else 1,
-                 routes=[dict(condition=condition, target=target) for condition, target in ROUTES[kind].items()])
-            for kind, reads in READS.items()
-        ]
-        yield dict(
-            template_id=FAMILY + ('_lead' if separate else ''),
-            name='子问题动态协作（独立 Lead）' if separate else '子问题动态协作',
-            description='实验协议。共享初检后按子问题诊断，缺口定向补检，明确冲突局部辩论。',
-            spec=dict(language_version='2', family=FAMILY, slots=slots, entry_stage='plan', stages=stages),
-        )
+    slots = {
+        'planner': {'role': 'planner'},
+        'retriever': {'role': 'retriever'},
+        'experts': {'role': 'expert', 'minimum': 2, 'maximum': 2},
+        'reviewer': {'role': 'answer_validator'},
+        'coordinator': {'role': 'lead'},
+    }
+    binding = dict(plan='planner', retrieve='retriever', supplement='retriever',
+                   diagnose='coordinator', review='reviewer')
+    stages = [
+        dict(stage_id=kind, kind=kind, slot=binding.get(kind, 'experts'), reads=reads,
+             max_visits=2 if kind == 'diagnose' else 1,
+             routes=[dict(condition=condition, target=target) for condition, target in ROUTES[kind].items()])
+        for kind, reads in READS.items()
+    ]
+    yield dict(
+        template_id=FAMILY + '_lead',
+        name='子问题动态协作（独立 Lead）',
+        description='实验协议。共享初检后按子问题诊断，缺口定向补检，明确冲突局部辩论。',
+        spec=dict(language_version='2', family=FAMILY, slots=slots, entry_stage='plan', stages=stages),
+    )

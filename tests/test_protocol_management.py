@@ -50,7 +50,7 @@ def test_protocol_management_http(tmp_path, monkeypatch):
         templates = catalog['items']
         assert {t['template_id'] for t in templates} == {
             'pipeline', 'pipeline_feedback', 'single_expert', 'multi_expert', 'lead', 'debate',
-            'subquestion_adaptive', 'subquestion_adaptive_lead',
+            'subquestion_adaptive_lead',
         }
         assert set(catalog['capabilities']) == {'1', '2'}
         fields = dict(name='Saved from browser', spec=templates[0]['spec'])

@@ -295,7 +295,7 @@ it('retains an archived draft reference and editor state when refreshing after p
   await waitFor(() => expect(saveManagedSystem).toHaveBeenCalledWith(expect.objectContaining({ protocol_ref: { protocol_id: doc.protocol_id, revision: 1 }, agents: defaults.agents, protocol_bindings: defaults.bindings }), system.system_id, 1))
 })
 
-it.each([['subquestion_adaptive', 5], ['subquestion_adaptive_lead', 6]])(
+it.each([['subquestion_adaptive_lead', 6]])(
   'builds the %s system with shared evidence and %i instances', (id, count) => {
     const doc = protocols.find(p => p.protocol_id === id)!.draft
     const defaults = protocolDefaults(doc.spec, templates)
