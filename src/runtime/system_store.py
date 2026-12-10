@@ -14,6 +14,7 @@ from uuid import uuid4
 from src.llm import pin_generation_model_id
 from src.runtime.system import DEFAULT_CATALOG_PATH, pin_source_embedding, resolve_system, retriever_from_snapshot
 from src.runtime.specs import WorkflowSpec
+from src.runtime.subquestion_protocol import FAMILY as SUBQUESTION_FAMILY, instance_limit
 from src.runtime.instances import (validate_instances, legacy_instances, compile_workflow,
                                    agent_config, TEMPLATE_NAMES)
 
@@ -151,8 +152,18 @@ class SystemStore:
             raise SystemFailure('系统名称需为 1 至 100 个字符。')
         old = previous['snapshot'] if previous else None
         try:
+            protocol_document, protocol_plan = None, None
+            if fields.get('protocol_ref'):
+                from src.runtime.protocols import ProtocolRef, compile_protocol, workflow_metadata
+                from src.runtime.protocol_store import ProtocolStore
+                try:
+                    ref = ProtocolRef.model_validate(fields['protocol_ref'])
+                    protocol_document = ProtocolStore().resolve(ref.protocol_id, version=ref.version, revision=ref.revision)
+                except ValueError as exc:
+                    raise SystemFailure(f'协议版本不可用：{exc}') from exc
+            spec = protocol_document['spec'] if protocol_document else {}
             agents = validate_instances(fields.get('agents') if fields.get('agents') is not None else legacy_instances(old),
-                                        legacy_instances(old) if old else None)
+                                        legacy_instances(old) if old else None, max_instances=instance_limit(spec))
             mode = fields.get('execution_mode') or (old or {}).get('execution_mode', 'sequential')
             if mode not in ('sequential', 'parallel'):
                 raise ValueError('执行方式必须为 sequential 或 parallel。')
@@ -163,6 +174,8 @@ class SystemStore:
                 if a.agent_type not in ('expert', 'retriever'):
                     continue
                 if not a.source_id:
+                    if spec.get('family') == SUBQUESTION_FAMILY and a.agent_type == 'expert':
+                        continue  # Local debate consumes shared evidence from the retriever.
                     errors.append(f'{a.name}：请选择知识源。'); continue
                 previous_source = (old or {}).get('sources', {}).get(a.agent_id)
                 if previous_source is None and old and old.get('source', {}).get('source_id') == a.source_id:
@@ -180,13 +193,8 @@ class SystemStore:
                 configs[a.agent_id]['knowledge_sources'] = [{'source_id': a.source_id,
                     'source_version': a.source_version, 'source_type': sources[a.agent_id]['source_type']}]
             workflow_id = fields.get('workflow_id')
-            protocol_document, protocol_plan = None, None
             try:
-                if fields.get('protocol_ref'):
-                    from src.runtime.protocols import ProtocolRef, compile_protocol, workflow_metadata
-                    from src.runtime.protocol_store import ProtocolStore
-                    ref = ProtocolRef.model_validate(fields['protocol_ref'])
-                    protocol_document = ProtocolStore().resolve(ref.protocol_id, version=ref.version, revision=ref.revision)
+                if protocol_document:
                     workflow = workflow_metadata(protocol_document)
                     workflow_id = protocol_document['protocol_id']
                     protocol_plan = compile_protocol(protocol_document['spec'], fields.get('protocol_bindings', {}),
@@ -194,8 +202,6 @@ class SystemStore:
                 else:
                     workflow = compile_workflow(workflow_id, agents, mode).model_dump(by_alias=True)
             except ValueError as exc:
-                if fields.get('protocol_ref') and protocol_document is None:
-                    raise SystemFailure(f'协议版本不可用：{exc}') from exc
                 errors.append(str(exc)); workflow = None
             snapshot = {'schema_version': '2', 'system_id': system_id, 'system_version': 'draft',
                 'instances': [a.model_dump(by_alias=True) for a in agents], 'agents': configs,
@@ -267,7 +273,7 @@ class SystemStore:
             try:
                 protocol = snapshot['protocol_document']
                 if digest(protocol['spec']) != protocol['spec_sha256']: raise ValueError('协议指纹不一致。')
-                agents = validate_instances(snapshot['instances'])
+                agents = validate_instances(snapshot['instances'], max_instances=instance_limit(protocol['spec']))
                 plan = compile_protocol(protocol['spec'], snapshot['protocol_bindings'], [a.model_dump(by_alias=True) for a in agents])
                 if plan != snapshot['protocol_plan'] or workflow_metadata(protocol) != snapshot['workflow_spec']:
                     raise ValueError('保存的协议与编译结果不一致。')

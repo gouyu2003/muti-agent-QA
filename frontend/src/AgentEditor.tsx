@@ -10,22 +10,24 @@ export function newInstance(template: AgentTemplate): AgentInstance {
   return { ...structuredClone(template.defaults), agent_id: `agent_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}` }
 }
 
-export function AgentEditor({ agents, templates, options, disabled, onChange, reusableAgents = [] }: {
+export function AgentEditor({ agents, templates, options, disabled, onChange, reusableAgents = [], maxAgents = 5, sharedExpertEvidence = false }: {
   agents: AgentInstance[]; templates: AgentTemplate[]; options?: SystemOptions; disabled: boolean
   onChange: (agents: AgentInstance[]) => void
+  maxAgents?: number
+  sharedExpertEvidence?: boolean
   reusableAgents?: { key: string; label: string; agent: AgentInstance }[]
 }) {
   function update(index: number, patch: Partial<AgentInstance>) {
     onChange(agents.map((a, i) => i === index ? { ...a, ...patch } : a))
   }
   return <section className="agent-editor" aria-label="智能体配置">
-    <p className="agent-editor-lede">各实例配置随系统版本保存。执行顺序由协议阶段与槽位绑定决定。<Tag>{agents.length} / 5</Tag></p>
+    <p className="agent-editor-lede">各实例配置随系统版本保存。执行顺序由协议阶段与槽位绑定决定。<Tag>{agents.length} / {maxAgents}</Tag></p>
     <div className="agent-editor-add">
-      {templates.map(t => <Button key={t.agent_type} disabled={disabled || agents.length >= 5}
+      {templates.map(t => <Button key={t.agent_type} disabled={disabled || agents.length >= maxAgents}
         onClick={() => onChange([...agents, newInstance(t)])}>添加{ROLE_NAMES[t.agent_type]}</Button>)}
     </div>
     {reusableAgents.length ? <label className="agent-copy-source ws-field">从其他系统复制实例
-      <Select aria-label="从其他系统复制实例" value={null} placeholder="选择要复制的实例；副本独立保存" disabled={disabled || agents.length >= 5}
+      <Select aria-label="从其他系统复制实例" value={null} placeholder="选择要复制的实例；副本独立保存" disabled={disabled || agents.length >= maxAgents}
         options={reusableAgents.map(a => ({ value: a.key, label: a.label }))} onChange={value => {
           const item = reusableAgents.find(a => a.key === value)
           if (item) onChange([...agents, { ...structuredClone(item.agent), agent_id: `agent_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}` }])
@@ -53,7 +55,7 @@ export function AgentEditor({ agents, templates, options, disabled, onChange, re
             value={a.model_config.system_prompt} disabled={disabled}
             onChange={e => update(index, { model_config: { ...a.model_config!, system_prompt: e.target.value } })} /></label>
         </> : <p>此节点使用本地 BM25，不调用模型。</p>}
-        {['expert', 'retriever'].includes(a.agent_type) ? <>
+        {a.agent_type === 'expert' && sharedExpertEvidence ? <p>局部辩论使用共享检索证据。</p> : ['expert', 'retriever'].includes(a.agent_type) ? <>
           <label>知识源<Select aria-label={`${a.agent_id} 知识源`} allowClear value={a.source_id} disabled={disabled}
             options={options?.sources.map(s => ({ value: s.source_id, label: s.name }))}
             onChange={v => update(index, { source_id: v ?? null, source_version: null })} /></label>
@@ -65,7 +67,7 @@ export function AgentEditor({ agents, templates, options, disabled, onChange, re
             onChange={v => update(index, { top_k: v ?? 1 })} /></label>
         </> : null}
         <Space wrap>
-          <Button disabled={disabled || agents.length >= 5} onClick={() => onChange([...agents,
+          <Button disabled={disabled || agents.length >= maxAgents} onClick={() => onChange([...agents,
             { ...structuredClone(a), agent_id: `agent_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`, name: `${a.name.slice(0, 95)} 副本` }])}>复制实例</Button>
           <Tooltip title="上移">
             <Button aria-label="上移" icon={<ArrowUpOutlined />} disabled={disabled || index === 0} onClick={() => {

@@ -2,11 +2,20 @@ import { newInstance } from './AgentEditor'
 import type { ProtocolSpec } from './protocolTypes'
 import type { AgentInstance, AgentTemplate, SystemDraftFields, SystemOptions } from './types'
 
+export function usesSharedSubquestionEvidence(spec?: ProtocolSpec) {
+  return spec?.language_version === '2' && spec.family === 'subquestion_adaptive'
+}
+
+export function protocolAgentLimit(spec?: ProtocolSpec) {
+  return usesSharedSubquestionEvidence(spec) ? 6 : 5
+}
+
 export function protocolDefaults(spec: ProtocolSpec, templates: AgentTemplate[]) {
+  const limit = protocolAgentLimit(spec)
   const counts = Object.entries(spec.slots).map(([slot, c]) => ({ slot, c, count: c.role === 'expert' ? Math.max(c.minimum, Math.min(2, c.maximum)) : c.minimum }))
-  while (counts.reduce((n, c) => n + c.count, 0) > 5) {
+  while (counts.reduce((n, c) => n + c.count, 0) > limit) {
     const extra = counts.find(c => c.count > c.c.minimum)
-    if (!extra) throw new Error('协议最少实例超过五个。')
+    if (!extra) throw new Error(`协议最少实例超过 ${limit} 个。`)
     extra.count--
   }
   const agents: AgentInstance[] = [], bindings: Record<string, string[]> = {}
@@ -49,6 +58,7 @@ export function configurationGaps(fields: SystemDraftFields, spec?: ProtocolSpec
   }
   if (agents.some(a => !used.has(a.agent_id))) gaps.push('存在未绑定的实例，请按协议要求绑定或移除。')
   for (const a of agents.filter(a => ['expert', 'retriever'].includes(a.agent_type))) {
+    if (a.agent_type === 'expert' && !a.source_id && usesSharedSubquestionEvidence(spec)) continue
     if (!a.source_id) gaps.push(`${a.name}：知识源待配置。`)
     else if (options?.sources.find(s => s.source_id === a.source_id)?.source_type === 'document_corpus' && !a.source_version) gaps.push(`${a.name}：请选择固定知识源版本。`)
   }

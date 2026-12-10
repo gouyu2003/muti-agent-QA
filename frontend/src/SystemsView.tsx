@@ -6,7 +6,7 @@ import { AgentEditor, newInstance } from './AgentEditor'
 import { PromptBlock } from './PromptBlock'
 import ProtocolBinding from './ProtocolBinding'
 import { ProtocolPreview } from './ProtocolsView'
-import { configurationGaps, protocolDefaults, retainedBindings } from './systemProtocol'
+import { configurationGaps, protocolAgentLimit, protocolDefaults, retainedBindings, usesSharedSubquestionEvidence } from './systemProtocol'
 import type { ProtocolDocument } from './protocolTypes'
 import type { AgentInstance, AgentTemplate, ManagedSelection, ManagedSystem, SystemDocument, SystemDraftFields, SystemOptions } from './types'
 
@@ -260,6 +260,7 @@ export default function SystemsView({ options, disabled, onUse, onHistory, activ
               <RetrievalMode value={fields.retrieval_mode ?? 'bm25'} disabled={locked}
                 onChange={retrieval_mode => setFields({ ...fields, retrieval_mode })} />
               <AgentEditor agents={fields.agents ?? []} templates={templates} options={options} disabled={locked}
+                maxAgents={protocolAgentLimit(protocol?.spec)} sharedExpertEvidence={usesSharedSubquestionEvidence(protocol?.spec)}
                 reusableAgents={systems.filter(s => s.system_id !== selected?.system_id).flatMap(s => (fieldsOf(s.draft).agents ?? []).map(a => ({
                   key: `${s.system_id}:${a.agent_id}`, label: `${s.draft.name} · ${a.name}`, agent: a,
                 })))}

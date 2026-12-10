@@ -3,14 +3,24 @@ import EvidenceLocation from './EvidenceLocation'
 import ModelDiagnostics, { RequestErrorDetails } from './ModelDiagnostics'
 import type { ProtocolCall } from './protocolTypes'
 
+const SUBQUESTION_STATUS = { supported: '证据充分', missing: '证据缺口', conflict: '证据冲突', undetermined: '诊断未通过' }
+
 export default function ProtocolCalls({ calls }: { calls?: Record<string, ProtocolCall> }) {
   if (!calls || !Object.keys(calls).length) return null
   return <section aria-label="协作调用记录"><h3>协作调用记录</h3><Collapse items={Object.values(calls).sort((a, b) => a.invocation_index - b.invocation_index).map(c => ({
-    key: c.call_id, label: `${c.stage_id} · 第 ${c.round} 轮 · ${c.agent_name} · ${c.kind}`,
+    key: c.call_id, label: `${c.stage_id} · 第 ${c.round} 轮 · ${c.agent_name} · ${c.kind}${c.scope_id ? ` · ${c.scope_id}` : ''}`,
     children: <div style={{ overflowWrap: 'anywhere' }}>
       {c.status === 'failed' && <Tag color="error">调用失败 · {c.output.error}</Tag>}
       {c.output.request_error && <RequestErrorDetails error={c.output.request_error} />}
       <p>实例：{c.agent_id} · 阶段：{c.stage_id} · 任务：{c.task_id}</p><small>调用：{c.call_id}</small>
+      {c.scope_question && <p>当前子问题：{c.scope_question}</p>}
+      {c.output.assessments?.map(a => <article key={a.sq_id}>
+        <Tag>{SUBQUESTION_STATUS[a.status]}</Tag><strong>{a.sq_id} · {a.question}</strong>
+        <p>{a.reason}</p>
+        {a.answer && <p>已有结论：{a.answer}</p>}
+        {a.query && <p>补检查询：{a.query}</p>}
+        {a.references.length > 0 && <small>引用：{a.references.map(ref => `${ref.sq_id}/${ref.evidence_id}`).join('、')}</small>}
+      </article>)}
       {c.input.task.instruction && <p>任务：{c.input.task.instruction}</p>}
       {c.output.action && <p>下一步：{c.output.action === 'dispatch' ? '继续分派' : '提交审核'} · {c.output.reason}</p>}
       {c.output.tasks?.map(t => <p key={t.task_id}>{t.task_id} → {t.agent_id}：{t.instruction}</p>)}

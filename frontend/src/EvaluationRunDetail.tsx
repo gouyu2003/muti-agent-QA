@@ -6,6 +6,8 @@ import type { StoredRunDetail, StoredTraceEvent } from './types'
 const STATUS: Record<string, string> = { completed: '流程完成', failed: '任务失败', running: '运行中', cancelled: '已取消', interrupted: '状态不明' }
 const EVENTS: Record<string, string> = { run_started: '运行开始', node_started: '节点开始', node_completed: '节点完成',
   route_decided: '路由决定', run_completed: '运行完成', run_failed: '运行失败', run_cancelled: '运行取消' }
+const SUBQUESTION_ACTION: Record<string, string> = { preserve: '保留已充分结论', supplement: '定向补检',
+  defer: '补检后再判断', debate: '局部辩论', unresolved: '交由最终审核' }
 
 function date(value?: string | null) {
   if (!value) return '未记录'
@@ -17,6 +19,16 @@ function eventNote(event: StoredTraceEvent) {
   const payload = event.payload
   const text = event.event_type === 'route_decided' ? payload.reason : payload.message ?? payload.reason
   return typeof text === 'string' ? text : ''
+}
+
+function SubquestionRoutes({ event }: { event: StoredTraceEvent }) {
+  const rows = event.payload.subquestion_routes
+  if (!Array.isArray(rows) || rows.length === 0) return null
+  return <ul aria-label="子问题分流">{rows.map(row => <li key={row.sq_id}>
+    <strong>{row.sq_id} · {SUBQUESTION_ACTION[row.next_action] ?? row.next_action}</strong>
+    {row.question && <p>{row.question}</p>}
+    {row.reason && <p>{row.reason}</p>}
+  </li>)}</ul>
 }
 
 export default function EvaluationRunDetail({ detail }: { detail: StoredRunDetail }) {
@@ -45,6 +57,7 @@ export default function EvaluationRunDetail({ detail }: { detail: StoredRunDetai
           <strong>{EVENTS[event.event_type] ?? event.event_type}{event.node ? ` · ${event.node}` : ''}</strong>
           <time>{date(event.timestamp)}{event.duration_ms != null ? ` · ${(event.duration_ms / 1000).toFixed(1)} 秒` : ''}</time>
           {eventNote(event) && <p>{eventNote(event)}</p>}
+          {event.event_type === 'route_decided' && <SubquestionRoutes event={event} />}
         </li>)}</ol> : <p>未记录执行事件。</p> },
       { key: 'raw', label: '原始 JSON（高级详情）', children: <pre className="evaluation-trace">{JSON.stringify(detail, null, 2)}</pre> },
     ]} />

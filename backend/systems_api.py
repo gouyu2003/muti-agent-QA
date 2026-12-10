@@ -15,7 +15,7 @@ class DraftFields(BaseModel):
     workflow_id: str | None = Field(default=None, min_length=1)
     source_id: str | None = Field(default=None, min_length=1)
     source_version: int | None = Field(default=None, ge=1, strict=True)
-    agents: list[AgentInstance] | None = Field(default=None, min_length=1, max_length=5)
+    agents: list[AgentInstance] | None = Field(default=None, min_length=1, max_length=6)
     execution_mode: ExecutionMode | None = None
     retrieval_mode: RetrievalMode | None = None
     protocol_ref: ProtocolRef | None = None

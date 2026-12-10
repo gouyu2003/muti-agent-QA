@@ -5,7 +5,7 @@ import { deleteManagedSystem, getAgentTemplates, getManagedSystem, getManagedSys
 import type { AgentTemplate, ManagedSystem, SystemOptions } from './types'
 import type { ManagedProtocol, ProtocolCatalog } from './protocolTypes'
 import catalogFixture from './protocolCatalog.fixture.json'
-import { protocolDefaults, retainedBindings } from './systemProtocol'
+import { configurationGaps, protocolAgentLimit, protocolDefaults, retainedBindings } from './systemProtocol'
 const catalog = catalogFixture as unknown as ProtocolCatalog
 const protocols: ManagedProtocol[] = catalog.items.map(t => ({ protocol_id: t.template_id, draft_revision: 1, archived: false, versions: [],
   draft: { protocol_id: t.template_id, revision: 1, name: t.name, description: '', spec_sha256: 'hash', spec: t.spec } }))
@@ -294,6 +294,19 @@ it('retains an archived draft reference and editor state when refreshing after p
   fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
   await waitFor(() => expect(saveManagedSystem).toHaveBeenCalledWith(expect.objectContaining({ protocol_ref: { protocol_id: doc.protocol_id, revision: 1 }, agents: defaults.agents, protocol_bindings: defaults.bindings }), system.system_id, 1))
 })
+
+it.each([['subquestion_adaptive', 5], ['subquestion_adaptive_lead', 6]])(
+  'builds the %s system with shared evidence and %i instances', (id, count) => {
+    const doc = protocols.find(p => p.protocol_id === id)!.draft
+    const defaults = protocolDefaults(doc.spec, templates)
+    expect(protocolAgentLimit(doc.spec)).toBe(6)
+    expect(defaults.agents).toHaveLength(count)
+    expect(defaults.bindings.experts).toHaveLength(2)
+    const agents = defaults.agents.map(a => a.agent_type === 'retriever' ? { ...a, source_id: 'source', source_version: 1 } : a)
+    expect(configurationGaps({ ...item.draft, agents, protocol_bindings: defaults.bindings,
+      protocol_ref: { protocol_id: id, version: 'v1' } }, doc.spec, options)).toEqual([])
+  },
+)
 
 it('preserves instance ids, prompt, model and source, leaving ambiguous expert choices unbound', () => {
   const defaults = protocolDefaults(protocols[3].draft.spec, templates)

@@ -17,6 +17,8 @@ from src.agents.retriever import retriever_fn
 from src.agents.answer_validator import answer_validator_fn
 from src.runtime.nodes import evidence_ids
 from src.runtime.protocols import parse_protocol, compile_protocol
+from src.runtime.subquestion_protocol import FAMILY as SUBQUESTION_FAMILY, SCOPED_STAGES
+from src.runtime import subquestion_collaboration
 from src.runtime.system import retriever_from_snapshot
 from src.state import merge_expert_results
 from src.model_errors import ModelRequestError
@@ -79,7 +81,8 @@ def latest_reads(state, stage, version='1'):
         if candidates:
             round_no = max(c['round'] for c in candidates)
             fields = ('call_id', 'agent_id', 'stage_id', 'round', 'kind', 'output') + (('invocation_index',) if version == '2' else ())
-            chosen.extend({k: deepcopy(c[k]) for k in fields}
+            chosen.extend({k: deepcopy(c[k]) for k in fields} |
+                          {k: c[k] for k in ('scope_id', 'scope_question') if k in c}
                           for c in candidates if c['round'] == round_no or c['kind'] == 'dispatch')
     # Evaluation-only provenance must not duplicate evidence in model prompts or
     # bypass share_evidence=False. The original call output remains in the trace.
@@ -112,6 +115,13 @@ def execute_phase(stage, agent_id, config, source, input_data, usage):
     local = local_state(input_data['question'], input_data['reads'], stage.share_evidence)
     local.update(input_data.get('retry_counters', {}))
     shared = input_data.get('shared_protocol')
+    research = input_data.get('subquestion_protocol')
+    if stage.kind == 'diagnose':
+        return subquestion_collaboration.diagnose(stage, config, local, subquestion_collaboration.last_assessments(input_data['reads']), usage)
+    if input_data.get('assessment'):
+        assessment = input_data['assessment']
+        local['evidence_chunks'] = subquestion_collaboration.scope_evidence(local['evidence_chunks'], assessment)
+        local['sub_questions'] = [q for q in local['sub_questions'] if q['id'] == assessment['sq_id']]
     if stage.instructions and stage.kind in ('plan', 'review'):
         config['model_config']['system_prompt'] += '\n本次阶段任务：' + stage.instructions
     if stage.kind == 'lead':
@@ -126,7 +136,7 @@ def execute_phase(stage, agent_id, config, source, input_data, usage):
             return answer_validator_fn(local, agent_config=config, usage_collector=usage, require_citations=True)
         if stage.kind in ('critique', 'revise'):
             return debate_message(stage, agent_id, config, input_data, local, usage)
-    if stage.kind in ('propose', 'dispatch', 'critique', 'revise', 'answer', 'retrieve'):
+    if stage.kind in ('propose', 'dispatch', 'critique', 'revise', 'answer', 'retrieve', 'supplement'):
         retriever = retriever_from_snapshot({'source': source, 'retrieval_mode': source.get('retrieval_mode')},
                                             remaining=usage.after_invoke if usage else None)
     if stage.kind in ('propose', 'dispatch', 'critique', 'revise', 'answer'):
@@ -151,7 +161,12 @@ def execute_phase(stage, agent_id, config, source, input_data, usage):
         return {**result, 'evidence_chunks': local['evidence_chunks'], 'retrieved_evidence_chunks': own,
                 **({'sub_questions': local['sub_questions']} if stage.kind == 'answer' else {})}
     if stage.kind == 'plan': return planner_fn(local, agent_config=config, usage_collector=usage)
-    if stage.kind == 'retrieve':
+    if stage.kind in ('retrieve', 'supplement'):
+        if stage.kind == 'supplement':
+            local['sub_questions'] = [
+                dict(id=a['sq_id'], question=a['query'], keywords=[], depends_on=[])
+                for a in subquestion_collaboration.last_assessments(input_data['reads']) if a['status'] == 'missing'
+            ]
         if stage.instructions:
             local['sub_questions'] = [{**sq, 'keywords': [*sq.get('keywords', []), stage.instructions]} for sq in local['sub_questions']]
         result = retriever_fn(local, retriever=retriever, agent_config=config)
@@ -161,11 +176,18 @@ def execute_phase(stage, agent_id, config, source, input_data, usage):
     if stage.kind == 'review':
         reads = input_data['reads']
         collaboration = reads
-        if shared:
+        if shared or research:
             from src.runtime.protocol_agents import BEST_EFFORT_ANSWER, preserve_candidate, public_messages
-            collaboration = public_messages(reads, {'lead', 'dispatch', 'revise'})
+            collaboration = public_messages(reads, {'diagnose', 'revise'} if research else {'lead', 'dispatch', 'revise'})
             local.pop('expert_results', None)
             config['model_config']['system_prompt'] += '\n' + BEST_EFFORT_ANSWER
+            if research:
+                config['model_config']['system_prompt'] += (
+                    '\nUse supported subquestion findings to bridge the original question. '
+                    'Local revisions are candidates for their labeled subquestion only. Resolve them against the source evidence. '
+                    'Return exactly the requested entity, number or attribute without extra qualifiers. '
+                    'Keep a necessary unsupported link unverified. A bridge entity alone is not a final answer.'
+                )
         config['model_config']['system_prompt'] += '\n协作背景（观点不是事实证据）：' + json.dumps(collaboration, ensure_ascii=False)
         result = answer_validator_fn(local, agent_config=config, usage_collector=usage, require_citations=True)
         if shared == 'lead':
@@ -177,7 +199,7 @@ def execute_phase(stage, agent_id, config, source, input_data, usage):
                                         key=lambda c: (not c['output']['verified'], c['agent_id']))
             preserve_candidate(result, local, [c['output'] for c in revisions_by_agent])
         revisions = [c['output'].get('answer', '').strip().casefold() for c in reads if c['kind'] == 'revise']
-        if revisions:
+        if revisions and not research:
             result['consensus_status'] = 'agreement' if all(revisions) and len(set(revisions)) == 1 else 'disagreement' if any(revisions) else 'insufficient'
         return {**result, 'evidence_chunks': local['evidence_chunks'], 'sub_questions': local['sub_questions']}
     raise ProtocolExecutionError('协议阶段能力尚未注册。')
@@ -189,6 +211,7 @@ def build_protocol_graph(context, usage):
     if plan != snapshot['protocol_plan']: raise ProtocolExecutionError('协议编译结果不一致。')
     spec = parse_protocol(plan['spec'])
     v2 = spec.language_version == '2'
+    research = v2 and spec.family == SUBQUESTION_FAMILY
     stages = {s.stage_id: s for s in spec.stages}
     guard = ResourceGuard(spec.limits, usage.cancelled)
     graph = StateGraph(ProtocolState)
@@ -203,6 +226,12 @@ def build_protocol_graph(context, usage):
         counters = {**{'retrieval_retry_count': 0, 'plan_retry_count': 0}, **state.get('retry_counters', {})}
         tasks = [{'agent_id': key, 'task_id': f'{stage.stage_id}_{round_no}_{i}', 'instruction': stage.instructions}
                  for i, key in enumerate(plan['bindings'][stage.slot])]
+        if research and stage.kind in SCOPED_STAGES:
+            scopes = [a for a in subquestion_collaboration.last_assessments(reads) if a['status'] == 'conflict']
+            tasks = [{**task, 'task_id': f'{task["task_id"]}_{i}', 'assessment': a}
+                     for i, a in enumerate(scopes) for task in tasks]
+            if not tasks:
+                raise ProtocolExecutionError('局部辩论缺少已定位的冲突子问题。')
         if stage.kind == 'dispatch':
             decisions = [c for c in reads if c['kind'] == 'lead']
             if not decisions or decisions[-1]['output'].get('action') != 'dispatch':
@@ -222,9 +251,17 @@ def build_protocol_graph(context, usage):
                             task_id=task['task_id'], kind=stage.kind, agent_name=config['agent_name'], agent_type=config['role'])
             input_data = dict(question=state['question'], task=deepcopy(task), reads=deepcopy(reads))
             if v2: input_data['retry_counters'] = dict(counters)
-            if shared:
-                input_data['shared_protocol'] = spec.family
-                if spec.family == 'debate' and stage.kind == 'propose':
+            assessment = task.get('assessment') if research else None
+            if research:
+                input_data['subquestion_protocol'] = True
+            if assessment:
+                scope_id, question = assessment['sq_id'], assessment['question']
+                metadata.update(scope_id=scope_id, scope_question=question)
+                input_data.update(question=question, assessment=deepcopy(assessment),
+                    reads=[c for c in input_data['reads'] if c.get('scope_id') in (None, scope_id)])
+            if shared or assessment:
+                input_data['shared_protocol'] = 'debate' if assessment else spec.family
+                if input_data['shared_protocol'] == 'debate' and stage.kind == 'propose':
                     perspectives = (
                         'Trace the sub-questions forward. Link each supported fact to the next hop and derive a direct answer.',
                         'Work backward from plausible candidates. Check ambiguous entity names, dates and conditions, and rule out distractors.',
@@ -298,12 +335,17 @@ def build_protocol_graph(context, usage):
                 call = invoke(task); outputs[call['call_id']] = call
         visits = {**state.get('stage_visits', {}), stage.stage_id: round_no}
         result = next(iter(outputs.values()))['output']
+        assessments = result['assessments'] if research and stage.kind == 'diagnose' else []
+        statuses = {a['status'] for a in assessments}
         target, reason = None, None
-        for route in sorted(stage.routes, key=lambda r: r.condition == 'fallback'):
+        priority = {'subquestions_missing': -1, 'fallback': 1} if assessments else {'fallback': 1}
+        for route in sorted(stage.routes, key=lambda r: priority.get(r.condition, 0)):
             match = (route.condition in ('always', 'fallback') or (route.condition == 'verified' and result.get('verified') is True)
                 or (route.condition == 'unverified' and result.get('verified') is not True)
                 or (route.condition == 'lead_dispatch' and result.get('action') == 'dispatch')
                 or (route.condition == 'lead_review' and result.get('action') == 'review')
+                or (route.condition == 'subquestions_missing' and 'missing' in statuses and not visits.get(route.target))
+                or (route.condition == 'subquestions_conflict' and 'conflict' in statuses)
                 or (v2 and route.condition == 'debate_continue' and round_no < stage.max_visits)
                 or (v2 and route.condition == 'insufficient_retry' and not result.get('verified') and result.get('failure_type') == 'insufficient' and counters['retrieval_retry_count'] < spec.retry_limits.retrieval)
                 or (v2 and route.condition == 'conflict_retry' and not result.get('verified') and result.get('failure_type') == 'conflict' and counters['plan_retry_count'] < spec.retry_limits.planning))
@@ -323,9 +365,11 @@ def build_protocol_graph(context, usage):
         if v2: state_update.update(counters)
         if termination and stage.kind != 'review' and not (v2 and stage.kind == 'answer'):
             state_update.update(verified=False, verification_note='达到执行上限，新增工作尚未完成最终审核。')
-        writer(dict(event_type='route_decided', node=None, cycle=round_no, payload=dict(stage_id=stage.stage_id,
-            round=round_no, target=target, reason=reason, dispatched_tasks=deepcopy(tasks),
-            state_update=state_update)))
+        route_trace = dict(stage_id=stage.stage_id, round=round_no, target=target, reason=reason,
+                           dispatched_tasks=deepcopy(tasks), state_update=state_update)
+        if assessments:
+            route_trace['subquestion_routes'] = subquestion_collaboration.route_snapshot(assessments, reason)
+        writer(dict(event_type='route_decided', node=None, cycle=round_no, payload=route_trace))
         return {'protocol_calls': outputs, 'stage_visits': visits, 'next_stage': target, 'limit_reached': limit_reached,
                 **({'retry_counters': counters} if v2 else {})}
 

@@ -1,6 +1,6 @@
-export type ProtocolKind = 'plan' | 'retrieve' | 'propose' | 'critique' | 'revise' | 'lead' | 'dispatch' | 'review' | 'answer'
+export type ProtocolKind = 'plan' | 'retrieve' | 'propose' | 'critique' | 'revise' | 'lead' | 'dispatch' | 'review' | 'answer' | 'diagnose' | 'supplement'
 export interface ProtocolSpec {
-  language_version: '1' | '2'; family: 'pipeline' | 'lead' | 'debate' | 'single_expert' | 'multi_expert'
+  language_version: '1' | '2'; family: 'pipeline' | 'lead' | 'debate' | 'single_expert' | 'multi_expert' | 'subquestion_adaptive'
   retry_limits?: { retrieval: number; planning: number }
   slots: Record<string, { role: string; minimum: number; maximum: number }>
   entry_stage: string
@@ -21,9 +21,20 @@ export interface ProtocolCatalog {
 export interface ProtocolDocument { protocol_id: string; revision: number; name: string; description: string; spec: ProtocolSpec; spec_sha256: string; version?: string }
 export interface ManagedProtocol { protocol_id: string; draft_revision: number; archived: boolean; draft: ProtocolDocument; versions: ProtocolDocument[] }
 export interface ProtocolRef { protocol_id: string; version?: string; revision?: number }
+export interface SubquestionAssessment {
+  sq_id: string
+  question: string
+  status: 'supported' | 'missing' | 'conflict' | 'undetermined'
+  answer: string
+  reason: string
+  query: string
+  references: { sq_id: string; evidence_id: string }[]
+}
 export interface ProtocolCall {
   call_id: string; agent_id: string; agent_name: string; stage_id: string; round: number; task_id: string; kind: string; invocation_index: number; status: string
   input: { question: string; task: { instruction: string }; reads: unknown[] }
+  scope_id?: string
+  scope_question?: string
   usage: { call_count: number; total_tokens?: number | null }
   output: import('./types').RunResult & {
     error?: string
@@ -31,5 +42,6 @@ export interface ProtocolCall {
     tasks?: { task_id: string; agent_id: string; instruction: string }[]
     critiques?: { target_call_id: string; stance: string; issue: string; evidence_ids: string[] }[]
     responses?: { critique_call_id: string; accepted: boolean; response: string }[]
+    assessments?: SubquestionAssessment[]
   }
 }

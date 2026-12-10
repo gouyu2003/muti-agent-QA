@@ -48,7 +48,11 @@ def test_protocol_management_http(tmp_path, monkeypatch):
         import json
         assert catalog == json.loads((Path(__file__).resolve().parents[1] / 'frontend/src/protocolCatalog.fixture.json').read_text(encoding='utf-8'))
         templates = catalog['items']
-        assert len(templates) == 6 and set(catalog['capabilities']) == {'1', '2'}
+        assert {t['template_id'] for t in templates} == {
+            'pipeline', 'pipeline_feedback', 'single_expert', 'multi_expert', 'lead', 'debate',
+            'subquestion_adaptive', 'subquestion_adaptive_lead',
+        }
+        assert set(catalog['capabilities']) == {'1', '2'}
         fields = dict(name='Saved from browser', spec=templates[0]['spec'])
         response = client.post('/api/v1/protocols', json=fields)
         assert response.status_code == 201

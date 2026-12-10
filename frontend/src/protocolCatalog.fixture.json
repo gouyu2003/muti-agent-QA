@@ -697,6 +697,475 @@
         }
       },
       "description": "共享初检证据，独立提案，按轮质疑与修订，最后裁决。"
+    },
+    {
+      "template_id": "subquestion_adaptive",
+      "name": "子问题动态协作",
+      "description": "实验协议。共享初检后按子问题诊断，缺口定向补检，明确冲突局部辩论。",
+      "spec": {
+        "language_version": "2",
+        "family": "subquestion_adaptive",
+        "slots": {
+          "planner": {
+            "role": "planner",
+            "minimum": 1,
+            "maximum": 1
+          },
+          "retriever": {
+            "role": "retriever",
+            "minimum": 1,
+            "maximum": 1
+          },
+          "experts": {
+            "role": "expert",
+            "minimum": 2,
+            "maximum": 2
+          },
+          "reviewer": {
+            "role": "answer_validator",
+            "minimum": 1,
+            "maximum": 1
+          }
+        },
+        "entry_stage": "plan",
+        "stages": [
+          {
+            "stage_id": "plan",
+            "kind": "plan",
+            "slot": "planner",
+            "mode": "sequential",
+            "reads": [],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "retrieve"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "retrieve",
+            "kind": "retrieve",
+            "slot": "retriever",
+            "mode": "sequential",
+            "reads": [
+              "plan"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "diagnose"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "diagnose",
+            "kind": "diagnose",
+            "slot": "reviewer",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement"
+            ],
+            "routes": [
+              {
+                "condition": "subquestions_missing",
+                "target": "supplement"
+              },
+              {
+                "condition": "subquestions_conflict",
+                "target": "propose"
+              },
+              {
+                "condition": "fallback",
+                "target": "review"
+              }
+            ],
+            "max_visits": 2,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "supplement",
+            "kind": "supplement",
+            "slot": "retriever",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "diagnose"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "propose",
+            "kind": "propose",
+            "slot": "experts",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "critique"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "critique",
+            "kind": "critique",
+            "slot": "experts",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement",
+              "propose"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "revise"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "revise",
+            "kind": "revise",
+            "slot": "experts",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement",
+              "propose",
+              "critique"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "review"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "review",
+            "kind": "review",
+            "slot": "reviewer",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement",
+              "revise"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "END"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          }
+        ],
+        "limits": {
+          "max_node_calls": 60,
+          "max_llm_calls": 80,
+          "max_reserved_tokens": 1000000,
+          "timeout_seconds": 600,
+          "node_timeout_seconds": 120
+        },
+        "retry_limits": {
+          "retrieval": 3,
+          "planning": 2
+        }
+      }
+    },
+    {
+      "template_id": "subquestion_adaptive_lead",
+      "name": "子问题动态协作（独立 Lead）",
+      "description": "实验协议。共享初检后按子问题诊断，缺口定向补检，明确冲突局部辩论。",
+      "spec": {
+        "language_version": "2",
+        "family": "subquestion_adaptive",
+        "slots": {
+          "planner": {
+            "role": "planner",
+            "minimum": 1,
+            "maximum": 1
+          },
+          "retriever": {
+            "role": "retriever",
+            "minimum": 1,
+            "maximum": 1
+          },
+          "experts": {
+            "role": "expert",
+            "minimum": 2,
+            "maximum": 2
+          },
+          "reviewer": {
+            "role": "answer_validator",
+            "minimum": 1,
+            "maximum": 1
+          },
+          "coordinator": {
+            "role": "lead",
+            "minimum": 1,
+            "maximum": 1
+          }
+        },
+        "entry_stage": "plan",
+        "stages": [
+          {
+            "stage_id": "plan",
+            "kind": "plan",
+            "slot": "planner",
+            "mode": "sequential",
+            "reads": [],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "retrieve"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "retrieve",
+            "kind": "retrieve",
+            "slot": "retriever",
+            "mode": "sequential",
+            "reads": [
+              "plan"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "diagnose"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "diagnose",
+            "kind": "diagnose",
+            "slot": "coordinator",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement"
+            ],
+            "routes": [
+              {
+                "condition": "subquestions_missing",
+                "target": "supplement"
+              },
+              {
+                "condition": "subquestions_conflict",
+                "target": "propose"
+              },
+              {
+                "condition": "fallback",
+                "target": "review"
+              }
+            ],
+            "max_visits": 2,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "supplement",
+            "kind": "supplement",
+            "slot": "retriever",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "diagnose"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "propose",
+            "kind": "propose",
+            "slot": "experts",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "critique"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "critique",
+            "kind": "critique",
+            "slot": "experts",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement",
+              "propose"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "revise"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "revise",
+            "kind": "revise",
+            "slot": "experts",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement",
+              "propose",
+              "critique"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "review"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          },
+          {
+            "stage_id": "review",
+            "kind": "review",
+            "slot": "reviewer",
+            "mode": "sequential",
+            "reads": [
+              "plan",
+              "retrieve",
+              "diagnose",
+              "supplement",
+              "revise"
+            ],
+            "routes": [
+              {
+                "condition": "always",
+                "target": "END"
+              }
+            ],
+            "max_visits": 1,
+            "on_limit": "END",
+            "instructions": "",
+            "share_evidence": true,
+            "peer_policy": "all"
+          }
+        ],
+        "limits": {
+          "max_node_calls": 60,
+          "max_llm_calls": 80,
+          "max_reserved_tokens": 1000000,
+          "timeout_seconds": 600,
+          "node_timeout_seconds": 120
+        },
+        "retry_limits": {
+          "retrieval": 3,
+          "planning": 2
+        }
+      }
     }
   ],
   "capabilities": {
@@ -801,7 +1270,9 @@
         "lead",
         "dispatch",
         "review",
-        "answer"
+        "answer",
+        "diagnose",
+        "supplement"
       ],
       "conditions": [
         "always",
@@ -812,7 +1283,9 @@
         "fallback",
         "insufficient_retry",
         "conflict_retry",
-        "debate_continue"
+        "debate_continue",
+        "subquestions_missing",
+        "subquestions_conflict"
       ],
       "roles": [
         "planner",
@@ -863,6 +1336,16 @@
           "lead",
           "dispatch",
           "review"
+        ],
+        "subquestion_adaptive": [
+          "plan",
+          "retrieve",
+          "diagnose",
+          "supplement",
+          "propose",
+          "critique",
+          "revise",
+          "review"
         ]
       },
       "family_min_stages": {
@@ -870,7 +1353,8 @@
         "single_expert": 1,
         "multi_expert": 2,
         "lead": 3,
-        "debate": 4
+        "debate": 4,
+        "subquestion_adaptive": 8
       },
       "parallel_kinds": [
         "propose",
@@ -923,6 +1407,16 @@
           "conflict_retry"
         ],
         "answer": [
+          "always",
+          "fallback"
+        ],
+        "diagnose": [
+          "always",
+          "fallback",
+          "subquestions_missing",
+          "subquestions_conflict"
+        ],
+        "supplement": [
           "always",
           "fallback"
         ]
