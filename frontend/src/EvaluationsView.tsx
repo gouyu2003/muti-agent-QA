@@ -6,6 +6,7 @@ import { evaluationRequest, type EvaluationJob, type EvaluationOptions, type Eva
 import EvaluationDataPlan from './EvaluationDataPlan'
 import EvaluationPlans from './EvaluationPlans'
 import EvaluationArchives from './EvaluationArchives'
+import PreliminaryAnalysis from './PreliminaryAnalysis'
 import { METHOD_NAMES } from './evaluationLabels'
 import EvaluationRunDetail from './EvaluationRunDetail'
 import type { StoredRunDetail } from './types'
@@ -20,10 +21,14 @@ import './evaluations.css'
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败'
 const DEFAULT_MODEL = 'deepseek-v4.1-flash-1017'
 
-type Workspace = 'tasks' | 'data' | 'plans' | 'archives' | 'create' | 'gsm8k' | 'mmlu-pro'
+type Workspace = 'tasks' | 'data' | 'plans' | 'archives' | 'create' | 'gsm8k' | 'mmlu-pro' | 'analysis'
 
 export default function EvaluationsView() {
-  const [view, setView] = useState<Workspace>(() => new URLSearchParams(window.location.search).get('benchmark') === 'mmlu-pro' ? 'mmlu-pro' : 'tasks')
+  const [view, setView] = useState<Workspace>(() => {
+    const benchmark = new URLSearchParams(window.location.search).get('benchmark')
+    return benchmark === 'analysis' || benchmark === 'mmlu-pro' ? benchmark : 'tasks'
+  })
+  const [analysisRevision, setAnalysisRevision] = useState(0)
   const [step, setStep] = useState(0)
   const [savingPlan, setSavingPlan] = useState(false)
   const [planName, setPlanName] = useState('对比实验方案')
@@ -67,7 +72,7 @@ export default function EvaluationsView() {
   const [savedPlanId, setSavedPlanId] = useState<string>()
   const [copiedFromJobId, setCopiedFromJobId] = useState<string>()
   const [detail, setDetail] = useState<StoredRunDetail>()
-  const [detailTarget, setDetailTarget] = useState<EvaluationResult>()
+  const [detailTarget, setDetailTarget] = useState<Pick<EvaluationResult, 'run_id'>>()
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState('')
   const detailRequest = useRef(0)
@@ -103,7 +108,7 @@ export default function EvaluationsView() {
     closeDetail()
     if (next === 'data' && !selectedBank && banks[0]) selectBank(`${banks[0].bank_id}:${banks[0].version}`)
     const url = new URL(window.location.href)
-    if (next === 'mmlu-pro') url.searchParams.set('benchmark', 'mmlu-pro')
+    if (next === 'mmlu-pro' || next === 'analysis') url.searchParams.set('benchmark', next)
     else url.searchParams.delete('benchmark')
     if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
     setView(next)
@@ -183,7 +188,7 @@ export default function EvaluationsView() {
     setDetailTarget(undefined); setDetail(undefined); setDetailError(''); setDetailLoading(false)
   }
 
-  async function openDetail(row: EvaluationResult, sourceBase?: string) {
+  async function openDetail(row: Pick<EvaluationResult, 'run_id'>, sourceBase?: string) {
     const base = sourceBase ?? (job ? `/jobs/${job.job_id}` : undefined)
     if (!base) return
     detailBase.current = base
@@ -237,8 +242,8 @@ export default function EvaluationsView() {
   return <ConfigProvider theme={{ cssVar: { key: 'evaluation-console' }, token: { controlHeight: 36, borderRadius: 8, fontSize: 14 }, components: { Button: { controlHeight: 36 }, Card: { bodyPadding: 22 } } }}>
     <main className="evaluations-page evaluation-console">
       <header className="evaluations-heading"><div><h1>批量评测</h1><p>从固定实验方案，到可追溯的对比结果</p></div><div className="evaluation-button-row">
-        <Button type="text" icon={<ReloadOutlined />} disabled={busy} onClick={() => void action(refresh)}>刷新列表</Button>
-        {view !== 'create' && view !== 'mmlu-pro' && <Button type="primary" icon={<Plus size={16} aria-hidden="true" />} onClick={newExperiment}>新建实验</Button>}
+        <Button type="text" icon={<ReloadOutlined />} disabled={busy} onClick={() => view === 'analysis' ? setAnalysisRevision(n => n + 1) : void action(refresh)}>刷新列表</Button>
+        {view !== 'create' && view !== 'mmlu-pro' && view !== 'analysis' && <Button type="primary" icon={<Plus size={16} aria-hidden="true" />} onClick={newExperiment}>新建实验</Button>}
       </div></header>
       {error && <Alert type="error" showIcon title={error} closable onClose={() => setError('')} />}
       {notice && <Alert type="info" showIcon title={notice} closable onClose={() => setNotice('')} />}
@@ -247,6 +252,7 @@ export default function EvaluationsView() {
           { key: 'tasks', label: <span>实验任务 <span className="evaluation-tab-count">{jobs.length}</span></span> },
           { key: 'data', label: '题库与清单' }, { key: 'plans', label: '实验方案' }, { key: 'archives', label: '历史档案' }, { key: 'gsm8k', label: 'GSM8K 论文复现' },
           { key: 'mmlu-pro', label: 'MMLU-Pro 难度预实验' },
+          { key: 'analysis', label: '预实验分析' },
         ].map(item => <Button type="text" key={item.key} aria-current={item.key === (view === 'create' ? 'tasks' : view) ? 'page' : undefined} onClick={() => navigate(item.key as Workspace)}>{item.label}</Button>)}
       </nav>
       {view === 'tasks' && <div className="evaluation-task-layout">
@@ -284,6 +290,7 @@ export default function EvaluationsView() {
       {view === 'archives' && <section className="evaluation-panel"><EvaluationArchives onOpenDetail={(row, base) => void openDetail(row, base)} /></section>}
       {view === 'gsm8k' && <GSM8KEvaluation />}
       {view === 'mmlu-pro' && <GSM8KEvaluation benchmark="mmlu-pro" />}
+      {view === 'analysis' && <PreliminaryAnalysis key={analysisRevision} onTrace={(run_id, base) => void openDetail({ run_id }, base)} />}
       {view === 'create' && <section className="evaluation-editor" aria-label="新建实验配置">
         <div className="evaluation-breadcrumb"><Button type="link" onClick={() => navigate('tasks')}>实验任务</Button><ChevronRight size={14} aria-hidden="true" /><span>新建实验</span></div>
         <h2>{copiedFromJobId ? '从既有方案创建新实验' : '配置对比实验'}</h2>

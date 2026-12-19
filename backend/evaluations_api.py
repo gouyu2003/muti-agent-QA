@@ -22,12 +22,48 @@ from src.evaluation.platform_job_actions import (benchmark_detail, benchmark_lis
                                                  job_archived, start_benchmark_job, stop_benchmark_job)
 from src.evaluation import gsm8k_platform as gsm8k
 from src.evaluation import mmlu_pro
+from src.evaluation import preliminary_analysis as analysis
+from src.evaluation.analysis_sources import AnalysisStore, sources
 
 router = APIRouter(prefix='/api/v1/evaluations')
 
 
 def store():
     return EvaluationStore()
+
+
+def _analysis_read(fn, *args):
+    try:
+        return fn(AnalysisStore(), *args)
+    except EvaluationFailure:
+        raise
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+        raise EvaluationFailure('分析数据缺失或格式不兼容，请检查所选任务与档案。', 409) from exc
+
+
+@router.get('/analysis/sources')
+def analysis_sources():
+    return {'items': _analysis_read(sources)}
+
+
+@router.get('/analysis/domain')
+def analysis_domain(job_id: str):
+    return _analysis_read(analysis.domain, job_id)
+
+
+@router.post('/analysis/compare')
+def analysis_compare(body: analysis.Comparison):
+    return _analysis_read(analysis.compare, body)
+
+
+@router.post('/analysis/questions')
+def analysis_questions(body: analysis.Questions):
+    return _analysis_read(analysis.compare, body)
+
+
+@router.get('/analysis/subquestions/{job_id}')
+def analysis_subquestions(job_id: str, method: str, repeat: int = Query(0, ge=0)):
+    return _analysis_read(analysis.subquestions, job_id, method, repeat)
 
 
 class StartRequest(BaseModel):

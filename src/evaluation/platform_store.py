@@ -192,12 +192,17 @@ def freeze_materials(snapshot, directory):
 
 
 class EvaluationStore:
-    def __init__(self, root=None):
-        self.root = Path(root or os.getenv('MAQA_EVALUATIONS_DIR') or ROOT / 'data/evaluations').resolve()
+    @staticmethod
+    def resolve_root(root=None):
+        path = Path(root or os.getenv('MAQA_EVALUATIONS_DIR') or ROOT / 'data/evaluations').resolve()
         for name in ('src', 'backend', 'frontend', '.git', 'data/runtime', 'data/systems', 'data/knowledge', 'data/experiments'):
             protected = ROOT / name
-            if self.root == protected or protected in self.root.parents or self.root in protected.parents:
+            if path == protected or protected in path.parents or path in protected.parents:
                 raise EvaluationFailure('评测存储不能与源码、日常数据或 CLI 实验目录重叠。')
+        return path
+
+    def __init__(self, root=None):
+        self.root = self.resolve_root(root)
         self.root.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
             db.executescript('''
