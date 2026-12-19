@@ -21,7 +21,12 @@ export default function EvaluationArchives({ onOpenDetail }: { onOpenDetail: (ro
     ])
     setItems(list.items ?? []); setCandidates(available.items ?? [])
   }
-  useEffect(() => { void refresh().catch(e => setError(String(e))) }, [])
+  useEffect(() => {
+    void refresh().catch(e => setError(String(e)))
+    const id = new URLSearchParams(location.search).get('archives_job')
+    if (id && /^archive_[a-f0-9]{32}$/.test(id)) void action(async () =>
+      setArchive(await evaluationRequest<EvaluationArchive>('/archives/' + id)))
+  }, [])
   async function action(fn: () => Promise<void>) {
     setBusy(true); setError('')
     try { await fn() } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }

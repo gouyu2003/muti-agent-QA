@@ -2,13 +2,14 @@ import { Collapse, Empty, Table, Tag } from 'antd'
 import { ACTIVITY } from './RunInsights'
 import type { EvaluationJob, MethodSummary } from './evaluationApi'
 import { targetLabel } from './evaluationLabels'
+import { DiagnoseButton } from './OverviewReview'
 
 export default function EvaluationSummary({ job }: { job: EvaluationJob }) {
   if (!job.report) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="实验报告将在执行后生成" />
   const rows = Object.entries(job.report.methods).map(([method, data]) => ({ method, ...data }))
   const seconds = (value?: number | null) => value == null ? '未知' : (value / 1000).toFixed(1)
   return <section className="evaluation-summary" aria-label="实验结果概览">
-    <div className="evaluation-section-heading"><h3>方法对比</h3><Tag>首次尝试 · 主结果</Tag></div>
+    <div className="evaluation-section-heading"><h3>方法对比</h3><Tag>首次尝试 · 主结果</Tag><DiagnoseButton id={job.job_id}/></div>
     <Table<MethodSummary & { method: string }> size="small" pagination={false} scroll={{ x: 640 }} rowKey="method" dataSource={rows}
       columns={[
         { title: '对比对象', dataIndex: 'method', render: method => targetLabel(job, method) },

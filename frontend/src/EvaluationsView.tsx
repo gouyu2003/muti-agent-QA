@@ -7,6 +7,8 @@ import EvaluationDataPlan from './EvaluationDataPlan'
 import EvaluationPlans from './EvaluationPlans'
 import EvaluationArchives from './EvaluationArchives'
 import PreliminaryAnalysis from './PreliminaryAnalysis'
+import ResultsOverview from './ResultsOverview'
+import { Replay } from './OverviewReview'
 import { METHOD_NAMES } from './evaluationLabels'
 import EvaluationRunDetail from './EvaluationRunDetail'
 import type { StoredRunDetail } from './types'
@@ -21,13 +23,15 @@ import './evaluations.css'
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败'
 const DEFAULT_MODEL = 'deepseek-v4.1-flash-1017'
 
-type Workspace = 'tasks' | 'data' | 'plans' | 'archives' | 'create' | 'gsm8k' | 'mmlu-pro' | 'analysis'
+type Workspace = 'tasks' | 'data' | 'plans' | 'archives' | 'create' | 'gsm8k' | 'mmlu-pro' | 'analysis' | 'overview' | 'replay'
+const readWorkspace = (): Workspace => {
+  const benchmark = new URLSearchParams(window.location.search).get('benchmark')
+  return benchmark === 'analysis' || benchmark === 'mmlu-pro' || benchmark === 'overview' ||
+    benchmark === 'replay' || benchmark === 'gsm8k' || benchmark === 'archives' ? benchmark : 'tasks'
+}
 
 export default function EvaluationsView() {
-  const [view, setView] = useState<Workspace>(() => {
-    const benchmark = new URLSearchParams(window.location.search).get('benchmark')
-    return benchmark === 'analysis' || benchmark === 'mmlu-pro' ? benchmark : 'tasks'
-  })
+  const [view, setView] = useState<Workspace>(readWorkspace)
   const [analysisRevision, setAnalysisRevision] = useState(0)
   const [step, setStep] = useState(0)
   const [savingPlan, setSavingPlan] = useState(false)
@@ -65,7 +69,7 @@ export default function EvaluationsView() {
   const [executionMode, setExecutionMode] = useState('sequential')
   const [advanced, setAdvanced] = useState({ expert_count: 2, retrieval_retries: 3, plan_retries: 2, lead_rounds: 2, debate_rounds: 2 })
   const [limits, setLimits] = useState({ max_node_calls: 60, max_llm_calls: 40, max_reserved_tokens: 1000000, timeout_seconds: 600, node_timeout_seconds: 120 })
-  const [showArchived, setShowArchived] = useState(false)
+  const [showArchived, setShowArchived] = useState(() => new URLSearchParams(location.search).get('archived') === '1')
   const [jobSearch, setJobSearch] = useState('')
   const [jobStatus, setJobStatus] = useState<string>()
   const [jobPurpose, setJobPurpose] = useState<string>()
@@ -108,11 +112,26 @@ export default function EvaluationsView() {
     closeDetail()
     if (next === 'data' && !selectedBank && banks[0]) selectBank(`${banks[0].bank_id}:${banks[0].version}`)
     const url = new URL(window.location.href)
-    if (next === 'mmlu-pro' || next === 'analysis') url.searchParams.set('benchmark', next)
+    url.searchParams.delete('records')
+    url.searchParams.delete('archived')
+    url.searchParams.delete('tasks_job')
+    url.searchParams.delete('archives_job')
+    if (['mmlu-pro', 'analysis', 'overview', 'archives', 'gsm8k'].includes(next)) url.searchParams.set('benchmark', next)
     else url.searchParams.delete('benchmark')
-    if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
+    if (url.href !== window.location.href) window.history.pushState(window.history.state, '', url)
     setView(next)
   }
+  useEffect(() => {
+    const onPopState = () => {
+      closeDetail()
+      setError('')
+      setNotice('')
+      setView(readWorkspace())
+      setShowArchived(new URLSearchParams(window.location.search).get('archived') === '1')
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
   function newExperiment() {
     if (!selectedBank && banks[0]) selectBank(`${banks[0].bank_id}:${banks[0].version}`)
     setStep(0); setError(''); setNotice(''); setPreflight(undefined); navigate('create')
@@ -133,7 +152,9 @@ export default function EvaluationsView() {
     ])
     if (request !== refreshRequest.current) return
     setBanks(b.items); setOptions(o); setJobs(j.items ?? [])
-    setJob(current => current ?? j.items?.[0])
+    const target = new URLSearchParams(location.search).get('tasks_job')
+    setJob(current => current ?? (target ? j.items?.find(item => item.job_id === target) : j.items?.[0]))
+    if (target && !j.items?.some(item => item.job_id === target)) setError('找不到指定实验任务。')
   }
   async function action(fn: () => Promise<void>) {
     actionInFlight.current = true; jobRequest.current += 1
@@ -141,7 +162,8 @@ export default function EvaluationsView() {
     try { await fn(); return true } catch (e) { setError(message(e)); return false }
     finally { actionInFlight.current = false; jobRequest.current += 1; setBusy(false) }
   }
-  useEffect(() => { refresh().catch(e => setError(message(e))) }, [showArchived])
+  const standalone = view === 'overview' || view === 'replay'
+  useEffect(() => { if (!standalone) refresh().catch(e => setError(message(e))) }, [showArchived, standalone])
   useEffect(() => () => { detailRequest.current += 1; refreshRequest.current += 1 }, [])
   useEffect(() => {
     if (!job || view !== 'tasks') return
@@ -242,14 +264,15 @@ export default function EvaluationsView() {
   return <ConfigProvider theme={{ cssVar: { key: 'evaluation-console' }, token: { controlHeight: 36, borderRadius: 8, fontSize: 14 }, components: { Button: { controlHeight: 36 }, Card: { bodyPadding: 22 } } }}>
     <main className="evaluations-page evaluation-console">
       <header className="evaluations-heading"><div><h1>批量评测</h1><p>从固定实验方案，到可追溯的对比结果</p></div><div className="evaluation-button-row">
-        <Button type="text" icon={<ReloadOutlined />} disabled={busy} onClick={() => view === 'analysis' ? setAnalysisRevision(n => n + 1) : void action(refresh)}>刷新列表</Button>
-        {view !== 'create' && view !== 'mmlu-pro' && view !== 'analysis' && <Button type="primary" icon={<Plus size={16} aria-hidden="true" />} onClick={newExperiment}>新建实验</Button>}
+        <Button type="text" icon={<ReloadOutlined />} disabled={busy} onClick={() => view === 'analysis' || standalone ? setAnalysisRevision(n => n + 1) : void action(refresh)}>刷新列表</Button>
+        {!standalone && view !== 'create' && view !== 'mmlu-pro' && view !== 'analysis' && <Button type="primary" icon={<Plus size={16} aria-hidden="true" />} onClick={newExperiment}>新建实验</Button>}
       </div></header>
       {error && <Alert type="error" showIcon title={error} closable onClose={() => setError('')} />}
       {notice && <Alert type="info" showIcon title={notice} closable onClose={() => setNotice('')} />}
       <nav className="evaluation-workspace-tabs" aria-label="批量评测功能">
         {[
-          { key: 'tasks', label: <span>实验任务 <span className="evaluation-tab-count">{jobs.length}</span></span> },
+          { key: 'tasks', label: <span>实验任务 {(!standalone || jobs.length>0) && <span className="evaluation-tab-count">{jobs.length}</span>}</span> },
+          { key: 'overview', label: '结果总览' },
           { key: 'data', label: '题库与清单' }, { key: 'plans', label: '实验方案' }, { key: 'archives', label: '历史档案' }, { key: 'gsm8k', label: 'GSM8K 论文复现' },
           { key: 'mmlu-pro', label: 'MMLU-Pro 难度预实验' },
           { key: 'analysis', label: '预实验分析' },
@@ -288,6 +311,8 @@ export default function EvaluationsView() {
         onImported={async bank => { await refresh(); selectBank(`${bank.bank_id}:${bank.version}`) }} onUse={bank => { selectBank(`${bank.bank_id}:${bank.version}`); setStep(0); navigate('create') }} />}
       {view === 'plans' && <section className="evaluation-panel"><EvaluationPlans request={payload} disabled={invalidPlan} jobId={job?.job_id} onLoad={loadPlan} /></section>}
       {view === 'archives' && <section className="evaluation-panel"><EvaluationArchives onOpenDetail={(row, base) => void openDetail(row, base)} /></section>}
+      {view === 'overview' && <ResultsOverview key={analysisRevision} />}
+      {view === 'replay' && <Replay key={analysisRevision} />}
       {view === 'gsm8k' && <GSM8KEvaluation />}
       {view === 'mmlu-pro' && <GSM8KEvaluation benchmark="mmlu-pro" />}
       {view === 'analysis' && <PreliminaryAnalysis key={analysisRevision} onTrace={(run_id, base) => void openDetail({ run_id }, base)} />}

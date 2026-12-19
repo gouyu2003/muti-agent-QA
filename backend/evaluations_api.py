@@ -23,6 +23,7 @@ from src.evaluation.platform_job_actions import (benchmark_detail, benchmark_lis
 from src.evaluation import gsm8k_platform as gsm8k
 from src.evaluation import mmlu_pro
 from src.evaluation import preliminary_analysis as analysis
+from src.evaluation import overview, overview_review, research_notes
 from src.evaluation.analysis_sources import AnalysisStore, sources
 
 router = APIRouter(prefix='/api/v1/evaluations')
@@ -39,6 +40,83 @@ def _analysis_read(fn, *args):
         raise
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
         raise EvaluationFailure('分析数据缺失或格式不兼容，请检查所选任务与档案。', 409) from exc
+
+
+@router.get('/overview/sources')
+def overview_sources():
+    return _analysis_read(overview.sources)
+
+
+@router.get('/overview/history')
+def overview_history(ids: str | None = None, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+                     order: Literal['name', 'count', 'state', 'done', 'dataset', ''] = '', descending: bool = False):
+    return _analysis_read(overview.history, ids, offset, limit, order, descending)
+
+
+@router.post('/overview/matrix')
+def overview_matrix(body: overview.Selection):
+    return _analysis_read(overview.matrix, body)
+
+
+@router.post('/overview/config-diff')
+def overview_diff(body: overview.Selection):
+    return _analysis_read(overview.config_diff, body)
+
+
+@router.post('/overview/costs')
+def overview_costs(body: overview.Costs):
+    return _analysis_read(overview.costs, body)
+
+
+@router.post('/overview/diagnostics')
+def overview_diagnostics(body: overview_review.Diagnostics):
+    return _analysis_read(overview_review.diagnostics, body)
+
+
+@router.post('/overview/pairs')
+def overview_pairs(body: overview_review.PairQuery):
+    return _analysis_read(overview_review.pairs, body)
+
+
+@router.get('/overview/gsm-trace')
+def overview_gsm_trace(source: str, method: str, qid: str, repeat: int = Query(0, ge=0)):
+    return _analysis_read(overview_review.gsm_trace, source, qid, method, repeat)
+
+
+@router.get('/research/annotations')
+def research_list():
+    return _analysis_read(research_notes.listing)
+
+
+@router.get('/research/export')
+def research_export():
+    data = _analysis_read(research_notes.listing, True)
+    return Response(json.dumps(data, ensure_ascii=False), media_type='application/json',
+                    headers={'Content-Disposition': 'attachment; filename="research-notes.json"'})
+
+
+def _update_notes(body, **options):
+    try:
+        return research_notes.merge(AnalysisStore(), body, **options)
+    except EvaluationFailure:
+        raise
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise EvaluationFailure('科研信息写入失败，请检查文件或稍后重试。', 409) from exc
+
+
+@router.put('/research/annotations')
+def research_update(body: research_notes.Bundle):
+    return _update_notes(body)
+
+
+@router.delete('/research/annotations/{note_id}')
+def research_remove(note_id: str):
+    return _update_notes(research_notes.Bundle(items=[]), remove=note_id)
+
+
+@router.post('/research/import')
+def research_import(body: research_notes.ImportRequest):
+    return _update_notes(body.data, importing=True, preview=body.preview, overwrite=body.overwrite)
 
 
 @router.get('/analysis/sources')

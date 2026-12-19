@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { TraceTools } from './ResearchNotes'
 import { Alert, Button, Collapse, Empty, Input, Modal, Select, Table, Tag } from 'antd'
 import { dynamicJob, leadDebateJob, label, Metrics, pct, Pending, targetsFor, useAnalysis, type Metric, type Source, type OnTrace, type Target } from './analysisCommon'
 
@@ -39,7 +40,8 @@ function Answers({pair, query, onTrace}: {pair: Target[]; query: Query & {outcom
         {title: '题目与标准答案', width: '46%', render: (_, q) => <>
           <small>{label(q.group)} · {q.id}</small>
           <div className="pa-question">{q.question}</div>
-          <strong>标准答案 · {q.gold}</strong></>},
+          <strong>标准答案 · {q.gold}</strong>
+          <div><TraceTools refs={pair.map((t,i)=>({source:t.source.id,qid:q.id,method:t.method,run:q.sides[i].run_id,repeat:query.repeat,attempt:1}))}/></div></>},
         ...pair.map((target, i) => ({ title: target.name, key: target.value, render: (_: unknown, q: Question) => {
           const side = q.sides[i]
           const failed = side.status === 'failed'

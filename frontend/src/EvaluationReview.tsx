@@ -4,6 +4,7 @@ import { Alert, Button, Collapse, Input, Modal, Select, Space, Table, Tag } from
 import { evaluationRequest, type EvaluationJob, type EvaluationResult, type EvaluationMonitor } from './evaluationApi'
 import { runDiagnosticSummary, errorTypeLabel } from './diagnosticSummary'
 import { targetLabel } from './evaluationLabels'
+import { TraceTools } from './ResearchNotes'
 
 export default function EvaluationReview({ job, base, onOpenDetail, mode = 'all', enabled = true }: {
   job: EvaluationJob; base: string; onOpenDetail: (row: EvaluationResult) => void
@@ -113,7 +114,8 @@ export default function EvaluationReview({ job, base, onOpenDetail, mode = 'all'
           const summary = runDiagnosticSummary(r)
           return summary.hasIssues ? <Tag color={summary.color}>{summary.labels.join('、') || summary.heading}</Tag> : '—'
         } }, { title: '审阅', render: (_, r) => <Space wrap><Button type="link" size="small" onClick={() => void compare(r)}>同题答案对照</Button>
-          <Button type="link" size="small" onClick={() => onOpenDetail(r)}>查看诊断与轨迹</Button></Space> }]} />
+          <Button type="link" size="small" onClick={() => onOpenDetail(r)}>查看诊断与轨迹</Button>
+          <TraceTools refs={[{source:job.job_id,method:r.method_id,qid:r.sample_id,run:r.run_id,repeat:r.repeat,attempt:r.attempt}]}/></Space> }]} />
     <Modal title="同题答案对照" open={comparing} onCancel={closeComparison} footer={null} width={1100}>
       {comparisonError && <Alert type="error" title={comparisonError} />}
       {!comparison && !comparisonError && <p role="status">正在加载同题结果…</p>}

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { TraceTools } from './ResearchNotes'
 import { Button, Empty, Select, Table, Tag } from 'antd'
 import { dynamicJob, label, Metrics, pct, Pending, targetsFor, useAnalysis, type Metric, type Source, type OnTrace, type Target } from './analysisCommon'
 
@@ -86,7 +87,8 @@ function RouteReport({target, repeat, onTrace}: {target: Target; repeat: number;
         columns={[{title: '题目', width: '52%', render: (_, r) => <><small>{r.id}</small><div>{r.question}</div></>},
           {title: '执行路径', render: (_, r) => r.paths.map(p => paths[p]).join(' · ')},
           {title: '子问题', render: (_, r) => r.routes.length},
-          {title: '追溯', render: (_, r) => <Button size="small" onClick={() => onTrace(r.run_id, '/jobs/' + target.source.id)}>查看原始轨迹</Button>}]}/>
+          {title: '追溯', render: (_, r) => <><Button size="small" onClick={() => onTrace(r.run_id, '/jobs/' + target.source.id)}>查看原始轨迹</Button>
+            <TraceTools refs={[{source:target.source.id,qid:r.id,method:target.method,run:r.run_id,repeat,attempt:1}]}/></>}]}/>
     </section>
   </>
 }

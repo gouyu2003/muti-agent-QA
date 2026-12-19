@@ -4,6 +4,8 @@ import { Plus } from 'lucide-react'
 import { evaluationRequest } from './evaluationApi'
 import { ReloadOutlined, SearchOutlined } from './Icons'
 import EvaluationJobActions from './EvaluationJobActions'
+import { TraceTools } from './ResearchNotes'
+import { DiagnoseButton } from './OverviewReview'
 
 type Method = 'single' | 'reflection' | 'majority' | 'debate'
 type Score = { correct: number | null; prediction?: string | null; parse_failure?: boolean;
@@ -161,6 +163,7 @@ function QuestionResults({ job, multipleChoice }: { job: Job; multipleChoice: bo
     <Modal open={!!chosen} title={chosen && `题目与轮次轨迹 · ${chosen.qid} · ${labels[chosen.method]}${showRepeat ? ` · 第 ${chosen.repeat + 1} 次` : ''}`}
       footer={null} width={880} onCancel={() => setSelected(undefined)}>
       {chosen && <div className="gsm8k-detail">
+        <TraceTools refs={[{source:job.job_id,qid:chosen.qid,method:chosen.method,repeat:chosen.repeat,attempt:1}]}/>
         <div className={multipleChoice ? 'gsm8k-detail-grid gsm8k-choice-detail' : 'gsm8k-detail-grid'}>
           <div><span>题目</span>{multipleChoice ? <pre>{chosen.question}</pre> : <p>{chosen.question}</p>}</div>
           <div><span>参考答案</span><p>{chosen.gold}</p></div>
@@ -198,7 +201,7 @@ export default function GSM8KEvaluation({ benchmark = 'gsm8k' }: { benchmark?: B
   const [view, setView] = useState<DetailView>(() => readUrlState(benchmark).view)
   const [createOpen, setCreateOpen] = useState(false)
   const [search, setSearch] = useState('')
-  const [showArchived, setShowArchived] = useState(false)
+  const [showArchived, setShowArchived] = useState(() => new URLSearchParams(location.search).get('archived') === '1')
   const [name, setName] = useState(multipleChoice ? 'MMLU-Pro 5 题调试' : 'GSM8K 训练题复现')
   const [selection, setSelection] = useState(multipleChoice ? 'smoke' : 'debug')
   const [count, setCount] = useState(1)
@@ -372,6 +375,7 @@ export default function GSM8KEvaluation({ benchmark = 'gsm8k' }: { benchmark?: B
             {job.archived && <Tag>已归档</Tag>}
           </div>
           <div className="gsm8k-detail-actions">
+            <DiagnoseButton id={job.job_id}/>
             <Button type="primary" disabled={busy || !!active || job.archived || job.state === 'completed' ||
               (!resuming && ((multipleChoice && job.state === 'interrupted') || !!job.counts.failed || !!job.counts.interrupted))}
               onClick={start}>{resuming ? '仅续跑待执行题目' : job.state === 'draft' ? '启动实验' : '继续未执行题目'}</Button>
