@@ -18,10 +18,16 @@
 .evaluation-console small { color: var(--muted); font-size: 12px; }
 .evaluation-console .ant-btn, .evaluation-console-modal .ant-btn { flex: 0 0 auto; }
 .evaluation-button-row { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
-.evaluation-console .evaluation-workspace-tabs { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-bottom: 22px; border-bottom: 1px solid var(--evaluation-border); }
-.evaluation-console .evaluation-workspace-tabs > .ant-btn { height: auto; padding: 0 0 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); }
-.evaluation-console .evaluation-workspace-tabs > .ant-btn[aria-current="page"] { color: #0066cc; border-bottom-color: #0066cc; font-weight: 600; }
-.evaluation-tab-count { margin-left: 5px; background: #e9ecf1; color: var(--muted); border-radius: 5px; padding: 1px 5px; font-size: 11px; }
+.evaluation-console .evaluation-workspace-tabs { display: flex; align-items: center; flex-wrap: nowrap; gap: 22px; margin-bottom: 22px; border-bottom: 1px solid var(--evaluation-border); overflow-x: auto; scrollbar-width: none; }
+.evaluation-console .evaluation-workspace-tabs::-webkit-scrollbar { display: none; }
+.evaluation-console .evaluation-workspace-tabs .evaluation-tab-btn { height: auto; padding: 0 0 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent !important; color: var(--muted); white-space: nowrap; transition: color .15s, border-color .15s; }
+.evaluation-console .evaluation-workspace-tabs .evaluation-tab-btn:hover { color: var(--ink); }
+.evaluation-console .evaluation-workspace-tabs .evaluation-tab-btn:focus-visible { outline: 2px solid #0066cc; outline-offset: 2px; border-radius: 4px; }
+.evaluation-console .evaluation-workspace-tabs .evaluation-tab-btn[aria-current="page"] { color: #0066cc; border-bottom-color: #0066cc; font-weight: 600; }
+.evaluation-console .evaluation-workspace-tabs .evaluation-tab-dropdown { display: inline-flex; align-items: center; gap: 4px; }
+.evaluation-tab-divider { flex: 0 0 auto; width: 1px; height: 14px; margin-bottom: 12px; background: var(--evaluation-border); }
+.evaluation-tab-count { margin-left: 5px; background: #e9ecf1; color: var(--muted); border-radius: 5px; padding: 1px 5px; font-size: 11px; transition: background .15s, color .15s; }
+.evaluation-console .evaluation-workspace-tabs .evaluation-tab-btn[aria-current="page"] .evaluation-tab-count { background: var(--evaluation-blue-soft); color: #0066cc; }
 .evaluation-console .evaluation-panel { min-width: 0; background: var(--panel); border: 1px solid var(--evaluation-border); border-radius: 12px; padding: 22px; }
 .evaluation-console .evaluation-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .evaluation-console .evaluation-section-heading p { color: var(--muted); font-size: 13px; margin: 5px 0 0; }

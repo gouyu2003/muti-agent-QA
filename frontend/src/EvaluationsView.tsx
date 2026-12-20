@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Collapse, ConfigProvider, Empty, Input, InputNumber, Modal, Segmented, Select, Skeleton, Space, Steps } from 'antd'
+import { Alert, Button, Checkbox, Collapse, ConfigProvider, Dropdown, Empty, Input, InputNumber, Modal, Segmented, Select, Skeleton, Space, Steps } from 'antd'
 import { RetrievalMode } from './RetrievalMode'
 import type { RetrievalMode as Mode } from './types'
 import { evaluationRequest, type EvaluationJob, type EvaluationOptions, type EvaluationResult, type QuestionBank, type EvaluationManifest, type EvaluationPreflight } from './evaluationApi'
@@ -12,7 +12,7 @@ import { Replay } from './OverviewReview'
 import { METHOD_NAMES } from './evaluationLabels'
 import EvaluationRunDetail from './EvaluationRunDetail'
 import type { StoredRunDetail } from './types'
-import { Plus, ChevronRight } from 'lucide-react'
+import { Plus, ChevronDown, ChevronRight } from 'lucide-react'
 import { ReloadOutlined, SearchOutlined } from './Icons'
 import EvaluationLibrary from './EvaluationLibrary'
 import EvaluationJobWorkspace, { EVALUATION_PURPOSE, EVALUATION_STATUS as STATUS } from './EvaluationJobWorkspace'
@@ -273,10 +273,28 @@ export default function EvaluationsView() {
         {[
           { key: 'tasks', label: <span>实验任务 {(!standalone || jobs.length>0) && <span className="evaluation-tab-count">{jobs.length}</span>}</span> },
           { key: 'overview', label: '结果总览' },
-          { key: 'data', label: '题库与清单' }, { key: 'plans', label: '实验方案' }, { key: 'archives', label: '历史档案' }, { key: 'gsm8k', label: 'GSM8K 论文复现' },
-          { key: 'mmlu-pro', label: 'MMLU-Pro 难度预实验' },
           { key: 'analysis', label: '预实验分析' },
-        ].map(item => <Button type="text" key={item.key} aria-current={item.key === (view === 'create' ? 'tasks' : view) ? 'page' : undefined} onClick={() => navigate(item.key as Workspace)}>{item.label}</Button>)}
+        ].map(item => <Button type="text" key={item.key} className="evaluation-tab-btn" aria-current={item.key === (view === 'create' ? 'tasks' : view) ? 'page' : undefined} onClick={() => navigate(item.key as Workspace)}>{item.label}</Button>)}
+        <span className="evaluation-tab-divider" aria-hidden="true" />
+        {[
+          { key: 'data', label: '题库与清单' },
+          { key: 'plans', label: '实验方案' },
+          { key: 'archives', label: '历史档案' },
+        ].map(item => <Button type="text" key={item.key} className="evaluation-tab-btn" aria-current={item.key === view ? 'page' : undefined} onClick={() => navigate(item.key as Workspace)}>{item.label}</Button>)}
+        <span className="evaluation-tab-divider" aria-hidden="true" />
+        <Dropdown trigger={['click']} menu={{
+          selectedKeys: view === 'gsm8k' || view === 'mmlu-pro' ? [view] : [],
+          items: [
+            { key: 'gsm8k', label: 'GSM8K 论文复现' },
+            { key: 'mmlu-pro', label: 'MMLU-Pro 难度预实验' },
+          ],
+          onClick: ({ key }) => navigate(key as Workspace),
+        }}>
+          <Button type="text" className="evaluation-tab-btn evaluation-tab-dropdown" aria-current={view === 'gsm8k' || view === 'mmlu-pro' ? 'page' : undefined}>
+            <span>{view === 'gsm8k' ? 'GSM8K' : view === 'mmlu-pro' ? 'MMLU-Pro' : '基准复现'}</span>
+            <ChevronDown size={14} aria-hidden="true" />
+          </Button>
+        </Dropdown>
       </nav>
       {view === 'tasks' && <div className="evaluation-task-layout">
         <aside className="evaluation-task-rail" aria-label="评测任务">

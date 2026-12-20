@@ -439,3 +439,22 @@ it('reloads failed historical diagnostics from the selected archive', async () =
   await waitFor(() => expect(reads).toBe(2))
   expect(vi.mocked(evaluationRequest).mock.calls.some(([path]) => path === '/jobs/eval_1/runs/old_run')).toBe(false)
 })
+
+it('switches between benchmark reproduction pages from the grouped dropdown', async () => {
+  const original = vi.mocked(evaluationRequest).getMockImplementation()!
+  vi.mocked(evaluationRequest).mockImplementation(async (path, method, body) => {
+    if (path.startsWith('/gsm8k/jobs') || path.startsWith('/mmlu-pro/jobs') || path === '/mmlu-pro/manifests') return { items: [] }
+    return original(path, method, body)
+  })
+  renderEvaluation()
+  const nav = await screen.findByRole('navigation', { name: '批量评测功能' })
+  const trigger = within(nav).getByRole('button', { name: '基准复现' })
+  expect(trigger).not.toHaveAttribute('aria-current')
+  fireEvent.click(trigger)
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'GSM8K 论文复现' }))
+  await waitFor(() => expect(within(nav).getByRole('button', { name: 'GSM8K' })).toHaveAttribute('aria-current', 'page'))
+  fireEvent.click(within(nav).getByRole('button', { name: 'GSM8K' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'MMLU-Pro 难度预实验' }))
+  await waitFor(() => expect(within(nav).getByRole('button', { name: 'MMLU-Pro' })).toHaveAttribute('aria-current', 'page'))
+  window.history.replaceState(null, '', '/')
+})
