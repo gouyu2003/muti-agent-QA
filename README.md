@@ -18,6 +18,14 @@
 
 平台新增“批量评测”：上传并版本化问题库，比较标准六组或已发布用户系统，冻结任务后由独立后台进程执行，查看进度、逐题轨迹和比较报告。创建任务不调用模型；启动和补跑需在页面明确确认。数据独立保存在 `data/evaluations/`，使用说明与限制见 [平台批量评测](docs/platform-evaluation.md)。
 
+### 阶段零：实验隔离与兼容性保护
+
+为后续功能演进保护已有实验与历史数据，平台已完成应用/科研双服务与独立环境隔离，并为新冻结任务启用分层校验（旧实验继续沿用原校验，未知格式仅保留历史查看并阻止执行）。详细记录见：
+
+- [阶段零 0A 验收记录](docs/阶段零-0A.md)：资产盘点、备份恢复演练与基线摘要
+- [阶段零 0B 验收记录](docs/阶段零-0B.md)：双服务统一入口、存储与环境隔离验证
+- [阶段零 0C 验收记录与六项强制验收汇总](docs/阶段零-0C.md)：分层校验清单、允许/阻止验证与回归结果（其中第 2 项 GSM8K 旧系列正式启动准入因原机证据文件未同步处于待验/延期状态，全部拦截逻辑原样保留）
+
 ### MMLU-Pro 固定题单
 
 从 [TIGER-Lab/MMLU-Pro](https://huggingface.co/datasets/TIGER-Lab/MMLU-Pro) 的修订 `b189ec765aa7ed75c8acfea42df31fdae71f97be` 下载 `test-00000-of-00001.parquet` 和 `validation-00000-of-00001.parquet`，放入 `data/experiments/mmlu-pro/raw/`。将 `hyparquet@1.33.1` 的 npm 包解压到 `data/experiments/mmlu-pro/.deps/`，保留包内的 `package/src/node.js` 路径。
@@ -31,35 +39,18 @@
 阶段 4.2 可从角色模板新增、复制、删除实例，包括从其他系统复制；修改名称、提示词、模型参数和检索材料。Expert 使用自己的固定材料检索并调用 LLM，Retriever 仍是本地 BM25 节点。多专家结果按实例隔离，全部完成后统一审核；已发布版本只读。实现、接口与验收说明见 [docs/stage42-validation.md](docs/stage42-validation.md)。浏览器人工验收由用户稍后进行。
 
 ```text
-React + TypeScript (frontend/)
-  ├─ 实时问答：选择流程、知识源和版本
-  ├─ 运行历史：轨迹、证据、统计、JSONL 导出
-  ├─ 知识源：多文件上传、版本查看、片段预览
-  ├─ 我的系统：动态实例编辑、协议版本绑定、草稿、试运行、不可变发布版本
-  └─ 协作协议：阶段/路由编辑、配置校验、草稿、不可变发布版本
-          │ HTTP / SSE
+React + TypeScript (frontend/, :5173)
+  ├─ 实时问答、运行历史、知识源、我的系统、协作协议
+  └─ 批量评测 / 实验历史 / 分析与笔记
+          │ HTTP / SSE (/api/v1/*)
           ▼
-FastAPI (backend/)              CLI (main.py / src.knowledge.cli)
-          │                               │
-          ├─────────── 共用服务 ────────────┤
-          │                               │
-          ▼                               ▼
-RunService + 配置驱动 Runtime       知识源导入服务
-          │                       解析 → 切分 → 建索引 → 发布版本
-          ▼                               │
-LangGraph                                 ▼
-  Planner → Retriever → Answer-Validator   知识源 SQLite + 原件/片段/索引
-  固定流程：一次验证后结束                  data/knowledge/
-  反馈流程：证据不足返回检索，冲突返回规划     │
-          │                                │
-          ├─ Retriever：本地 BM25 ←─────────┘
-          │  选择预置 HotpotQA 或固定版本的用户文档
-          ▼
-运行记录 + 有序轨迹 SQLite
-data/runtime/runs.sqlite3
+应用服务 backend.app (:8000, .maqa-env/application)     科研服务 backend.research (:8001, .maqa-env/research)
+  ├─ 知识库、系统发布、协作协议、交互对话                  ├─ /api/v1/evaluations/*（由应用服务代理，不可用返回 503）
+  ├─ data/runtime/, knowledge/, systems/, protocols/     ├─ data/evaluations/, data/experiments/
+  └─ 仅通过内部受控接口提供已发布系统不可变快照 ──────────▶ └─ 独立管理题库、实验冻结、账本、分析与笔记
 ```
 
-前端负责用户交互，后端提供接口适配；智能体、路由、Runtime 和知识源导入逻辑位于 `src/`。问答 API 与 CLI 共用 `RunService`，界面上传与 CLI 导入共用知识源导入服务。运行记录库与知识源管理库分别保存，现有命令行入口 `python main.py` 保持可用。
+前端通过统一 API 入口访问平台，由应用服务将 `/api/v1/evaluations` 代理至科研服务（内部凭证仅在服务端回环通信使用，不传给浏览器）。两个服务各自使用独立的 Python 环境（`.maqa-env/application` 与 `.maqa-env/research`）与独立 SQLite 数据库，互不跨库写入；智能体、路由、Runtime 和知识源导入逻辑位于 `src/`，现有命令行入口 `python main.py` 保持可用。
 
 ## 环境要求
 
@@ -106,21 +97,18 @@ npm install
 
 ## 启动与使用
 
-使用两个 PowerShell 终端。
-
-终端一，在项目根目录启动后端：
+在仓库根目录执行单入口启动命令（需已准备项目 `venv` 及 `frontend/node_modules`）：
 
 ```powershell
-.\venv\Scripts\Activate.ps1
-python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+.\venv\Scripts\python.exe -B -m scripts.launch
 ```
 
-终端二，启动前端：
+启动器会核对 `environments/application.lock` 与 `environments/research.lock`，在 `.maqa-env/` 下准备并分别启动两个独立的后端服务（应用服务默认 `:8000`、科研服务默认 `:8001`，均仅监听回环地址）及前端（默认 `:5173`）。可通过环境变量 `MAQA_WEB_PORT`、`MAQA_APP_PORT`、`MAQA_RESEARCH_PORT` 覆盖端口。
 
-```powershell
-Set-Location frontend
-npm run dev
-```
+- 科研服务不可用时，评测接口返回 `503`，不会自动改用应用环境执行实验，交互对话仍可正常访问。
+- 应用服务单独重启时不会终止正在运行的科研任务。
+- 整体退出前请先等待实验结束或在界面暂停，再按 `Ctrl+C`。
+- 完整启动说明与隔离边界见 [阶段零 0B 验收记录](docs/阶段零-0B.md)。
 
 浏览器打开 <http://127.0.0.1:5173>。页面会自动加载 HotpotQA 示例问题，点击“开始协同问答”即可实时查看三个智能体的执行轨迹、问题拆解、检索证据和最终验证结果。
 
