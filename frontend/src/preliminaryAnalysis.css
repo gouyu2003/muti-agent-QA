@@ -37,6 +37,9 @@
 .pa-controls .ant-select, .pa-controls .ant-input-affix-wrapper { min-width: 135px; max-width: 100%; }
 .pa-controls label .ant-select { max-width: 310px; }
 .pa-controls .pa-wide { width: min(590px, 100%); }
+.pa-main-experiment { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.pa-main-experiment > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-main-experiment > [role="img"] { flex: none; color: #c43b33; font: 600 16px/1 Arial, sans-serif; padding-top: 5px; }
 .pa-controls label .ant-input-affix-wrapper { width: 185px; }
 .pa-settings, .pa-sources { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .pa-settings h3 { margin: 0; }

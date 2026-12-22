@@ -28,6 +28,22 @@ export const sourceTitle = (s: Source) => s.name + ' · ' + s.count + ' 题 · '
 // Only the original development jobs have a verified version label in the experiment report.
 export const leadDebateJob = 'eval_fc5fce552cb34606b9fe9e7658be3b2e'
 export const dynamicJob = 'eval_6b9eee34574246c6ace3274e46c60a30'
+
+export function experimentOptions(options: {value: string; label: string}[], primary?: string) {
+  const main = options.find(o => o.value === primary)
+  if (!main) return options
+  const hint = '重点实验，组会只需关注这一项'
+  return [
+    {...main, title: main.label + ' · ' + hint, label: (
+      <span className="pa-main-experiment">
+        <span>{main.label}</span>
+        <span role="img" aria-label={hint} title={hint}>*</span>
+      </span>
+    )},
+    ...options.filter(o => o !== main),
+  ]
+}
+
 export function targetsFor(source: Source): Target[] {
   return Object.entries(source.methods).map(([method, raw]) => {
     const version = source.name === 'baseline-dev-001' && ['lead', 'debate'].includes(method) ? '旧版 ' :

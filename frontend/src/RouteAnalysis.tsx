@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { TraceTools } from './ResearchNotes'
 import { Button, Empty, Select, Table, Tag } from 'antd'
-import { dynamicJob, label, Metrics, pct, Pending, targetsFor, useAnalysis, type Metric, type Source, type OnTrace, type Target } from './analysisCommon'
+import { dynamicJob, experimentOptions, label, Metrics, pct, Pending, targetsFor, useAnalysis, type Metric, type Source, type OnTrace, type Target } from './analysisCommon'
 
 type Route = {
   id: string; before: string; after: string; retained: boolean
@@ -95,14 +95,17 @@ function RouteReport({target, repeat, onTrace}: {target: Target; repeat: number;
 
 export default function RouteAnalysis({sources, onTrace}: {sources: Source[]; onTrace: OnTrace}) {
   const options = sources.flatMap(s => targetsFor(s).filter(t => s.dynamic.includes(t.method)))
-  const [key, select] = useState((options.find(t => t.source.id === dynamicJob) ?? options[0])?.value)
+  const primary = options.find(t => t.source.id === dynamicJob)
+  const [key, select] = useState((primary ?? options[0])?.value)
   const [repeat, setRepeat] = useState(0)
   const target = options.find(t => t.value === key)
   if (!target) return <Empty description="暂无已完成的子问题动态协作任务" />
   return <>
     <div className="pa-controls">
       <Select className="pa-wide" aria-label="动态协作来源" value={key}
-        options={options.map(t => ({value: t.value, label: t.source.name + ' · ' + t.source.methods[t.method] + ' · ' + t.source.id.slice(0, 13)}))}
+        options={experimentOptions(options.map(t => ({
+          value: t.value, label: t.source.name + ' · ' + t.source.methods[t.method] + ' · ' + t.source.id.slice(0, 13),
+        })), primary?.value)}
         onChange={value => {select(value); setRepeat(0)}} />
       {target.source.repeats > 1 && <Select aria-label="重复轮次" value={repeat} onChange={setRepeat}
         options={Array.from({length: target.source.repeats}, (_,i) => ({value: i, label: '第 ' + (i + 1) + ' 次'}))} />}

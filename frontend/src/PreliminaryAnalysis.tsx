@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Empty, Select, Table, Tabs, Tag } from 'antd'
-import { label, Metrics, pct, Pending, sourceTitle, targetsFor, useAnalysis, type Metric, type Source, type OnTrace } from './analysisCommon'
+import { experimentOptions, label, Metrics, pct, Pending, sourceTitle, targetsFor, useAnalysis, type Metric, type Source, type OnTrace } from './analysisCommon'
 import PairedAnalysis from './PairedAnalysis'
 import RouteAnalysis from './RouteAnalysis'
 import './preliminaryAnalysis.css'
@@ -51,7 +51,8 @@ function DomainAnalysis({source}: {source: Source}) {
 
 function Workspace({items, onTrace}: {items: Source[]; onTrace: OnTrace}) {
   const mmlu = items.filter(s => s.kind === 'mmlu')
-  const [id, setId] = useState((mmlu.find(s => !s.fake && s.selection === 'comparison-100') ?? mmlu[0])?.id)
+  const primary = mmlu.find(s => !s.fake && s.selection === 'comparison-100')
+  const [id, setId] = useState((primary ?? mmlu[0])?.id)
   const [tab, setTab] = useState('domain')
   const [dataset, setDataset] = useState('mmlu')
   const source = mmlu.find(s => s.id === id)
@@ -66,7 +67,7 @@ function Workspace({items, onTrace}: {items: Source[]; onTrace: OnTrace}) {
       {tab === 'pair' && <Select aria-label="分析数据集" value={dataset} onChange={setDataset} options={[
         {value: 'mmlu', label: 'MMLU-Pro'}, {value: 'hot', label: 'HotpotQA'}]} />}
       {showMmlu && <Select className="pa-wide" aria-label="MMLU-Pro 实验来源" value={id} onChange={setId}
-        options={mmlu.map(s => ({value: s.id, label: (s.fake ? '离线模拟 · ' : '') + sourceTitle(s)}))} />}
+        options={experimentOptions(mmlu.map(s => ({value: s.id, label: (s.fake ? '离线模拟 · ' : '') + sourceTitle(s)})), primary?.id)} />}
     </div>}
     {showMmlu && !source && <Empty description="暂无已完成的 MMLU-Pro 实验" />}
     {tab === 'domain' && source && <DomainAnalysis source={source} />}

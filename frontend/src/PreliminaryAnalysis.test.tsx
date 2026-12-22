@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import PreliminaryAnalysis from './PreliminaryAnalysis'
 import PairedAnalysis from './PairedAnalysis'
+import { dynamicJob } from './analysisCommon'
 import { evaluationRequest } from './evaluationApi'
 
 vi.mock('./evaluationApi', () => ({evaluationRequest: vi.fn()}))
@@ -40,6 +41,24 @@ async function select(name: string, option: string) {
   const opt = await screen.findByText(option, {selector: '.ant-select-item-option-content'})
   fireEvent.click(opt)
 }
+
+it('keeps the main experiments first and starred across tabs and source changes', async () => {
+  vi.mocked(evaluationRequest).mockResolvedValueOnce({items: [
+    ...sources.slice(1), sources[0], {...sources[3], id: dynamicJob, name: 'dev100'},
+  ]})
+  render(<PreliminaryAnalysis onTrace={vi.fn()} />)
+  const hint = '重点实验，组会只需关注这一项'
+  expect(await screen.findByLabelText(hint)).toHaveTextContent('*')
+  fireEvent.click(screen.getByText(/预实验二/))
+  fireEvent.mouseDown(screen.getByRole('combobox', {name: 'MMLU-Pro 实验来源'}).closest('.ant-select')!)
+  const entries = document.querySelectorAll('.ant-select-item-option-content')
+  expect(entries[0]).toHaveTextContent('四组对照 · 12 题 · mmlu_a*')
+  expect(entries[1]).not.toHaveTextContent('*')
+  fireEvent.click(entries[1])
+  expect(document.querySelector('.pa-wide')).not.toHaveTextContent('*')
+  fireEvent.click(screen.getByText(/预实验三/))
+  expect(document.querySelector('.pa-wide')).toHaveTextContent('dev100 · 动态协作 · eval_6b9eee34*')
+})
 
 it('shows tied winners, switches source and drills from paired counts into rounds', async () => {
   render(<PreliminaryAnalysis onTrace={vi.fn()} />)
