@@ -1,32 +1,15 @@
 import { useEffect, useState } from 'react'
 import { TraceTools } from './ResearchNotes'
-import { Alert, Button, Collapse, Empty, Input, Modal, Select, Table, Tag } from 'antd'
+import { Alert, Button, Empty, Input, Modal, Segmented, Select, Table, Tag } from 'antd'
+import FourMethodAnalysis from './FourMethodAnalysis'
+import RoundDetails, { type Question, type Side } from './RoundDetails'
 import { dynamicJob, leadDebateJob, label, Metrics, pct, Pending, targetsFor, useAnalysis, type Metric, type Source, type OnTrace, type Target } from './analysisCommon'
 
 type Outcome = 'both' | 'left' | 'right' | 'neither'
 type Counts = Partial<Record<Outcome, number>>
 type Comparison = { metrics: Record<string, Metric>; groups: string[]; counts: Record<string, Counts>; outcomes: Counts; total: number }
 type Query = { targets: string[]; repeat: number; group: string; length: string; search: string }
-type Round = { prediction?: string; candidates?: (string | null)[]; tie?: boolean }
-type Side = { answer: string; status: string; scores: {em: number}; run_id?: string; rounds?: Round[] }
-type Question = {id: string; question: string; gold: string; group: string; outcome: Outcome; sides: Side[]}
-type Call = { round: number; agent: number; attempt: number; status: string; duration_ms: number | null
-  request: unknown; response: {content?: string; usage?: unknown} | null; error?: unknown }
 const outcomes: Outcome[] = ['both', 'left', 'right', 'neither']
-
-function RoundDetails({target, question, side}: {target: Target; question: Question; side: Side}) {
-  const {data, error} = useAnalysis<{items: Call[]}>('/mmlu-pro/jobs/' + target.source.id + '/questions/' + question.id + '/' + target.method)
-  return <div className="pa-detail">
-    <pre>{question.question}</pre>
-    <p>标准答案 {question.gold} · 最终选择 {side.answer || '无有效答案'}</p>
-    {side.rounds?.map((r, i) => <p key={i}>第 {i + 1} 轮 · {r.candidates?.map(v => v ?? '无效').join(' / ')} · {r.tie ? '平票' : r.prediction ?? '无预测'}</p>)}
-    {!data ? <Pending error={error} /> : <Collapse items={data.items.map((call, i) => ({
-      key: i, label: '第 ' + (call.round + 1) + ' 轮 · 智能体 ' + (call.agent + 1) + ' · 尝试 ' + call.attempt + ' · ' + call.status,
-      children: <><pre>{call.response?.content || JSON.stringify(call.error)}</pre>
-        <details><summary>查看请求、耗时及用量</summary><pre>{JSON.stringify(call, null, 2)}</pre></details></>,
-    }))} />}
-  </div>
-}
 
 function Answers({pair, query, onTrace}: {pair: Target[]; query: Query & {outcome: string}; onTrace: OnTrace}) {
   const [page, setPage] = useState(1)
@@ -121,6 +104,8 @@ export default function PairedAnalysis({sources, mmlu, onTrace}: {sources: Sourc
   const [keys, setKeys] = useState(() => initialTargets(options, mmlu).map(t => t.value))
   const selected = keys.flatMap(key => options.filter(t => t.value === key))
   const [pairKeys, setPair] = useState(() => defaultPair(selected))
+  const hasFour = mmlu && options.length === 4
+  const [mode, setMode] = useState(hasFour ? 'four' : 'pair')
   const [repeat, setRepeat] = useState(0)
   const [group, setGroup] = useState('')
   const [length, setLength] = useState('')
@@ -162,7 +147,11 @@ export default function PairedAnalysis({sources, mmlu, onTrace}: {sources: Sourc
         </small>)}</div>
       </>}
       <div className="pa-controls">
-        {['左侧方法','右侧方法'].map((title, i) => <label key={title}>{title}
+        {hasFour && <div className="pa-mode">对比模式
+          <Segmented aria-label="对比模式" value={mode} onChange={setMode}
+            options={[{label: '四方法综合对比', value: 'four'}, {label: '两两对比', value: 'pair'}]} />
+        </div>}
+        {mode === 'pair' && ['左侧方法','右侧方法'].map((title, i) => <label key={title}>{title}
           <Select aria-label={title} value={pairKeys[i]} onChange={value => {
             const next = [...pairKeys]
             if (value === pairKeys[1-i]) next[1-i] = pairKeys[i]
@@ -181,7 +170,8 @@ export default function PairedAnalysis({sources, mmlu, onTrace}: {sources: Sourc
       </div>
       <small>{mmlu ? '各学科按题干与选项总词数排序，同词数按数字题号排序。' : '仅桥接题按题干词数排序，同词数按题号字典序排序。'}前一半归入较短组，奇数时向下取整。</small>
     </section>
-    {pair.length === 2 ? <PairResults key={JSON.stringify([keys, pairKeys, repeat, length, search])}
+    {mode === 'four' ? <FourMethodAnalysis methods={selected} group={group} length={length} search={search} />
+      : pair.length === 2 ? <PairResults key={JSON.stringify([keys, pairKeys, repeat, length, search])}
       selected={selected} query={query} pair={pair} mmlu={mmlu} setGroup={setGroup} onTrace={onTrace} />
       : <Empty description="请至少选择两个对比对象" />}
   </>

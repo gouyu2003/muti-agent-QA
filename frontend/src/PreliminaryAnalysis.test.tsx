@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import PreliminaryAnalysis from './PreliminaryAnalysis'
+import PairedAnalysis from './PairedAnalysis'
 import { evaluationRequest } from './evaluationApi'
 
 vi.mock('./evaluationApi', () => ({evaluationRequest: vi.fn()}))
@@ -77,4 +78,57 @@ it('filters by a routing statistic and opens its originating trace', async () =>
   fireEvent.click(screen.getByText('直接审核题数'))
   fireEvent.click(screen.getByText('查看原始轨迹'))
   expect(open).toHaveBeenCalledWith('route1','/jobs/eval_a')
+})
+
+const four = {id: 'mmlu_c', kind: 'mmlu' as const, name: '四组对照', groups: ['law','chemistry'],
+  count: 5, methods: {single:'Single', reflection:'Reflection', majority:'Majority', debate:'Debate'},
+  purpose:'development', dynamic:[], repeats:1}
+
+function renderFour(mismatch = false) {
+  const answers = [[0,1,1,1], [0,0,0,1], [1,0,0,0], [0,0,0,0], [1,1,1,1]]
+  const pages = [0,2].map(start => ({total:5,items:answers.map((scores,i) => ({
+    id:String(i+1), question:'Stem ' + (i+1), gold: mismatch && start && !i ? 'C' : 'B',
+    group:i < 4 ? 'law' : 'chemistry', length:i < 2 ? 'short' : 'long',
+    sides:scores.slice(start,start+2).map(em => ({...side, answer:em ? 'B':'A', scores:{em},
+      tokens:i===1 ? null : 100, duration:1234, calls:2})),
+  }))}))
+  pages[1].items.reverse()
+  vi.mocked(evaluationRequest).mockResolvedValueOnce(pages[0]).mockResolvedValueOnce(pages[1])
+  render(<PairedAnalysis sources={[four]} mmlu onTrace={vi.fn()} />)
+}
+
+it('aligns four methods by ID, separates exclusive wins from pairs and opens per-method cost and trace', async () => {
+  renderFour()
+  expect(await screen.findByText('80%')).toBeInTheDocument()
+  expect(screen.getByText(/差 20 个百分点/)).toBeInTheDocument()
+  expect(screen.getAllByText('已上报 4/5')).toHaveLength(4)
+  fireEvent.click(screen.getByRole('button',{name:'法律 · Debate 独赢 1 题'}))
+  expect(screen.getByText('Stem 2')).toBeInTheDocument()
+  expect(screen.queryByText('Stem 1')).toBeNull()
+  fireEvent.click(document.querySelector('.ant-table-row-expand-icon')!)
+  expect(await screen.findAllByText('1.234')).toHaveLength(4)
+  fireEvent.click(screen.getByRole('button',{name:'Debate 查看轨迹'}))
+  expect(await screen.findByText(/智能体 1/)).toBeInTheDocument()
+  expect(evaluationRequest).toHaveBeenCalledWith('/mmlu-pro/jobs/mmlu_c/questions/2/debate','GET',undefined)
+})
+
+it('filters the four-way matrix, clears drill-down and retains global filters in pair mode', async () => {
+  renderFour()
+  fireEvent.click(await screen.findByRole('button',{name:'合计 · 全部答错 1 题'}))
+  expect(screen.getByText('Stem 4')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('清除筛选'))
+  expect(screen.getAllByText(/^Stem /)).toHaveLength(5)
+  await select('学科','法律')
+  await select('题面长度','较短')
+  expect(screen.getAllByText(/^Stem /)).toHaveLength(2)
+  fireEvent.click(screen.getByText('两两对比'))
+  await screen.findByText('两种方法逐题对比')
+  expect(evaluationRequest).toHaveBeenCalledWith('/analysis/compare','POST',
+    expect.objectContaining({group:'law',length:'short',targets:['mmlu_c:single','mmlu_c:debate','mmlu_c:reflection','mmlu_c:majority']}))
+})
+
+it('rejects inconsistent four-method data instead of showing partial statistics', async () => {
+  renderFour(true)
+  expect(await screen.findByText(/题单不完整或未对齐/)).toBeInTheDocument()
+  expect(screen.queryByText('四方法表现与成本')).toBeNull()
 })
