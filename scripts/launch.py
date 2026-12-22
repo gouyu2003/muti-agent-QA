@@ -1,4 +1,5 @@
-"""Start the local single-site platform. Ctrl+C stops the stack."""
+"""Start the local platform together or one role per terminal. Ctrl+C stops."""
+import argparse
 import os
 from pathlib import Path
 import secrets
@@ -10,15 +11,37 @@ import time
 from dotenv import dotenv_values
 import httpx
 
-from scripts.service_env import ROOT, interpreters
+from scripts.service_env import ROOT, environment, interpreters
 
 
-def settings():
+def shared_service_token(env):
+    token = env.get('MAQA_SERVICE_TOKEN', '').strip()
+    if token:
+        return token
+    base = Path(env.get('MAQA_ENV_HOME') or ROOT / '.maqa-env').resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / '.service-token'
+    try:
+        token = secrets.token_hex(32)
+        with path.open('x', encoding='utf-8') as handle:
+            handle.write(token)
+        return token
+    except FileExistsError:
+        existing = path.read_text(encoding='utf-8').strip()
+        if existing:
+            return existing
+        token = secrets.token_hex(32)
+        path.write_text(token, encoding='utf-8')
+        return token
+
+
+def settings(*, shared_token=False):
     config = {} if os.environ.get('PYTHON_DOTENV_DISABLED') == '1' else dotenv_values(ROOT / '.env')
     env = {**{k: v for k, v in config.items() if v is not None}, **os.environ}
     for key in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV'):
         env.pop(key, None)
-    env.update(PYTHONNOUSERSITE='1', MAQA_SERVICE_TOKEN=secrets.token_hex(32))
+    env['PYTHONNOUSERSITE'] = '1'
+    env['MAQA_SERVICE_TOKEN'] = shared_service_token(env) if shared_token else secrets.token_hex(32)
     for role, default in [('APP', '8000'), ('RESEARCH', '8001'), ('WEB', '5173')]:
         env.setdefault(f'MAQA_{role}_PORT', default)
     folders = {name: Path(env.get(f'MAQA_{name.upper()}_DIR') or ROOT / 'data' / name).resolve()
@@ -41,15 +64,19 @@ def stop(child):
 
 
 class Platform:
-    def __init__(self):
-        self.env = settings()
-        self.app, self.research = interpreters()
+    def __init__(self, *, role=None):
+        self.env = settings(shared_token=role is not None)
+        if role is None:
+            self.app, self.research = interpreters()
+        else:
+            self.app = environment('application') if role == 'APP' else None
+            self.research = environment('research') if role == 'RESEARCH' else None
         self.children = {}
         self.ports = {k: int(self.env[f'MAQA_{k}_PORT']) for k in ('APP', 'RESEARCH', 'WEB')}
         if len(set(self.ports.values())) != 3:
             raise ValueError('服务端口不可重复。')
 
-    def start(self, role):
+    def start(self, role, *, access_log=False):
         port = self.ports[role]
         with socket.socket() as sock:
             sock.settimeout(.3)
@@ -74,6 +101,8 @@ class Platform:
             with tempfile.NamedTemporaryFile(delete=False, prefix='maqa-') as f:
                 marker = Path(f.name)
             command = [str(python), '-B', '-m', 'scripts.serve_local', 'backend.' + role.lower() + ':app', str(port), str(marker)]
+            if access_log:
+                command.append('--access-log')
         self.children[role] = subprocess.Popen(command, cwd=cwd, env=env,
             stdin=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -108,9 +137,22 @@ class Platform:
             stop(child)
 
 
-def main():
-    stack = Platform()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='启动 Multi-Agent QA 平台（默认同时启动全部三个服务）。')
+    parser.add_argument('--role', choices=('app', 'research', 'web'),
+                        help='只启动指定服务，便于在三个终端分别查看日志与单独重启。')
+    args = parser.parse_args(argv)
+    selected = args.role.upper() if args.role else None
+    stack = Platform(role=selected)
     try:
+        if selected:
+            stack.start(selected, access_log=selected != 'WEB')
+            stack.wait(selected)
+            print(f"{selected} 已就绪 http://127.0.0.1:{stack.ports[selected]}", flush=True)
+            child = stack.children[selected]
+            while child.poll() is None:
+                time.sleep(1)
+            raise SystemExit(child.returncode)
         stack.launch()
         failed = set()
         while True:

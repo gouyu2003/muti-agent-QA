@@ -7,8 +7,9 @@ import uvicorn
 
 
 def run():
-    module, port, marker = sys.argv[1:]
-    server = uvicorn.Server(uvicorn.Config(module, host='127.0.0.1', port=int(port), access_log=False))
+    module, port, marker, *flags = sys.argv[1:]
+    access_log = '--access-log' in flags
+    server = uvicorn.Server(uvicorn.Config(module, host='127.0.0.1', port=int(port), access_log=access_log))
     def watch():
         while Path(marker).exists():
             time.sleep(.25)

@@ -108,6 +108,25 @@ npm install
 - 科研服务不可用时，评测接口返回 `503`，不会自动改用应用环境执行实验，交互对话仍可正常访问。
 - 应用服务单独重启时不会终止正在运行的科研任务。
 - 整体退出前请先等待实验结束或在界面暂停，再按 `Ctrl+C`。
+- 开发调试如需在三个终端分别启动（看独立日志、支持 `--reload`），可直接使用两个 `uvicorn` 加 `npm run dev`（两个后端终端须使用相同的 `MAQA_SERVICE_TOKEN` 与端口，并保留科研端的目录隔离）：
+
+```powershell
+# 终端 1：应用后端（:8000，在仓库根目录执行）
+$env:MAQA_APP_PORT="8000"; $env:MAQA_RESEARCH_PORT="8001"; $env:MAQA_SERVICE_TOKEN="local-dev-token"
+.\.maqa-env\application\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload
+
+# 终端 2：科研后端（:8001，在仓库根目录执行）
+$env:MAQA_ROLE="research"; $env:MAQA_APP_PORT="8000"; $env:MAQA_RESEARCH_PORT="8001"; $env:MAQA_SERVICE_TOKEN="local-dev-token"
+$env:MAQA_KNOWLEDGE_DIR="data\evaluations\runtime\knowledge"; $env:MAQA_SYSTEMS_DIR="data\evaluations\runtime\systems"; $env:MAQA_PROTOCOLS_DIR="data\evaluations\runtime\protocols"; $env:MAQA_RUN_DB_PATH="data\evaluations\runtime\runs.sqlite3"
+.\.maqa-env\research\Scripts\python.exe -m uvicorn backend.research:app --host 127.0.0.1 --port 8001 --reload
+
+# 终端 3：前端（:5173）
+Set-Location frontend
+npm run dev
+```
+
+*(也可改用 `.\venv\Scripts\python.exe -B -m scripts.launch --role app|research|web`，会自动共享 `.maqa-env/.service-token` 并注入上述隔离变量。)*
+
 - 完整启动说明与隔离边界见 [阶段零 0B 验收记录](docs/阶段零-0B.md)。
 
 浏览器打开 <http://127.0.0.1:5173>。页面会自动加载 HotpotQA 示例问题，点击“开始协同问答”即可实时查看三个智能体的执行轨迹、问题拆解、检索证据和最终验证结果。
