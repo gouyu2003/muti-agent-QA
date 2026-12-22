@@ -1,0 +1,136 @@
+"""Start the local single-site platform. Ctrl+C stops the stack."""
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import tempfile
+import time
+
+from dotenv import dotenv_values
+import httpx
+
+from scripts.service_env import ROOT, interpreters
+
+
+def settings():
+    config = {} if os.environ.get('PYTHON_DOTENV_DISABLED') == '1' else dotenv_values(ROOT / '.env')
+    env = {**{k: v for k, v in config.items() if v is not None}, **os.environ}
+    for key in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV'):
+        env.pop(key, None)
+    env.update(PYTHONNOUSERSITE='1', MAQA_SERVICE_TOKEN=secrets.token_hex(32))
+    for role, default in [('APP', '8000'), ('RESEARCH', '8001'), ('WEB', '5173')]:
+        env.setdefault(f'MAQA_{role}_PORT', default)
+    folders = {name: Path(env.get(f'MAQA_{name.upper()}_DIR') or ROOT / 'data' / name).resolve()
+               for name in ('knowledge', 'protocols', 'systems', 'evaluations', 'experiments')}
+    folders['runtime'] = Path(env.get('MAQA_RUN_DB_PATH') or ROOT / 'data/runtime/runs.sqlite3').resolve()
+    for key, path in folders.items():
+        for other, parent in folders.items():
+            if key != other and path.is_relative_to(parent):
+                raise ValueError(f'存储路径重叠 {key} / {other}')
+    return env
+
+
+def stop(child):
+    if child.poll() is None:
+        if getattr(child, 'marker', None):
+            child.marker.unlink(missing_ok=True)
+        else:
+            child.terminate()
+        child.wait(timeout=15)
+
+
+class Platform:
+    def __init__(self):
+        self.env = settings()
+        self.app, self.research = interpreters()
+        self.children = {}
+        self.ports = {k: int(self.env[f'MAQA_{k}_PORT']) for k in ('APP', 'RESEARCH', 'WEB')}
+        if len(set(self.ports.values())) != 3:
+            raise ValueError('服务端口不可重复。')
+
+    def start(self, role):
+        port = self.ports[role]
+        with socket.socket() as sock:
+            sock.settimeout(.3)
+            if sock.connect_ex(('127.0.0.1', port)) == 0:
+                raise OSError(f'{role} 端口 {port} 已被占用。')
+        env = self.env.copy()
+        if role == 'WEB':
+            cwd = ROOT / 'frontend'
+            command = ['node', 'node_modules/vite/bin/vite.js', '--strictPort', '--port', str(port)]
+            env = {**os.environ, 'MAQA_APP_PORT': str(self.ports['APP'])}
+            env.pop('MAQA_SERVICE_TOKEN', None)
+        else:
+            cwd = ROOT
+            env['MAQA_ROLE'] = role.lower()
+            if role == 'RESEARCH':
+                # Any implicit workspace initialization stays in the research tree.
+                isolated = Path(env.get('MAQA_EVALUATIONS_DIR') or ROOT / 'data/evaluations') / 'runtime'
+                for name in ('knowledge', 'systems', 'protocols'):
+                    env[f'MAQA_{name.upper()}_DIR'] = str(isolated / name)
+                env['MAQA_RUN_DB_PATH'] = str(isolated / 'runs.sqlite3')
+            python = self.app if role == 'APP' else self.research
+            with tempfile.NamedTemporaryFile(delete=False, prefix='maqa-') as f:
+                marker = Path(f.name)
+            command = [str(python), '-B', '-m', 'scripts.serve_local', 'backend.' + role.lower() + ':app', str(port), str(marker)]
+        self.children[role] = subprocess.Popen(command, cwd=cwd, env=env,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if role != 'WEB':
+            self.children[role].marker = marker
+
+    def wait(self, role):
+        path = {'APP': '/api/v1/health', 'WEB': '/', 'RESEARCH': '/internal/ready'}[role]
+        headers = {'x-maqa-service': self.env['MAQA_SERVICE_TOKEN']} if role == 'RESEARCH' else {}
+        with httpx.Client(trust_env=False, timeout=3) as client:
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                if self.children[role].poll() is not None:
+                    raise RuntimeError(f'{role} 进程已退出，请检查日志。')
+                try:
+                    if client.get(f'http://127.0.0.1:{self.ports[role]}{path}', headers=headers).is_success:
+                        return
+                except httpx.HTTPError:
+                    pass
+                time.sleep(.5)
+        raise RuntimeError(f'{role} 未就绪。')
+
+    def launch(self):
+        for role in self.ports:
+            self.start(role)
+        for role in self.ports:
+            self.wait(role)
+        print(f"平台已就绪 http://127.0.0.1:{self.ports['WEB']}", flush=True)
+
+    def close(self):
+        for child in reversed(list(self.children.values())):
+            stop(child)
+
+
+def main():
+    stack = Platform()
+    try:
+        stack.launch()
+        failed = set()
+        while True:
+            time.sleep(2)
+            for role, child in stack.children.items():
+                if child.poll() is not None and role not in failed:
+                    print(f'{role} 已退出，其他服务保持运行。', flush=True)
+                    failed.add(role)
+                    if role in ('APP', 'WEB'):
+                        try:
+                            stack.start(role)
+                            stack.wait(role)
+                            print(role, '已恢复。', flush=True)
+                        except (RuntimeError, OSError) as exc:
+                            print(exc, flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stack.close()
+
+
+if __name__ == '__main__':
+    main()

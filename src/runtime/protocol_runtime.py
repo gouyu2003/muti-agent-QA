@@ -18,7 +18,6 @@ from src.agents.answer_validator import answer_validator_fn
 from src.runtime.nodes import evidence_ids
 from src.runtime.protocols import parse_protocol, compile_protocol
 from src.runtime.subquestion_protocol import FAMILY as SUBQUESTION_FAMILY, SCOPED_STAGES
-from src.runtime import subquestion_collaboration
 from src.runtime.system import retriever_from_snapshot
 from src.state import merge_expert_results
 from src.model_errors import ModelRequestError
@@ -117,8 +116,10 @@ def execute_phase(stage, agent_id, config, source, input_data, usage):
     shared = input_data.get('shared_protocol')
     research = input_data.get('subquestion_protocol')
     if stage.kind == 'diagnose':
+        from src.runtime import subquestion_collaboration
         return subquestion_collaboration.diagnose(stage, config, local, subquestion_collaboration.last_assessments(input_data['reads']), usage)
     if input_data.get('assessment'):
+        from src.runtime import subquestion_collaboration
         assessment = input_data['assessment']
         local['evidence_chunks'] = subquestion_collaboration.scope_evidence(local['evidence_chunks'], assessment)
         local['sub_questions'] = [q for q in local['sub_questions'] if q['id'] == assessment['sq_id']]
@@ -163,6 +164,7 @@ def execute_phase(stage, agent_id, config, source, input_data, usage):
     if stage.kind == 'plan': return planner_fn(local, agent_config=config, usage_collector=usage)
     if stage.kind in ('retrieve', 'supplement'):
         if stage.kind == 'supplement':
+            from src.runtime import subquestion_collaboration
             local['sub_questions'] = [
                 dict(id=a['sq_id'], question=a['query'], keywords=[], depends_on=[])
                 for a in subquestion_collaboration.last_assessments(input_data['reads']) if a['status'] == 'missing'
@@ -227,6 +229,7 @@ def build_protocol_graph(context, usage):
         tasks = [{'agent_id': key, 'task_id': f'{stage.stage_id}_{round_no}_{i}', 'instruction': stage.instructions}
                  for i, key in enumerate(plan['bindings'][stage.slot])]
         if research and stage.kind in SCOPED_STAGES:
+            from src.runtime import subquestion_collaboration
             scopes = [a for a in subquestion_collaboration.last_assessments(reads) if a['status'] == 'conflict']
             tasks = [{**task, 'task_id': f'{task["task_id"]}_{i}', 'assessment': a}
                      for i, a in enumerate(scopes) for task in tasks]
@@ -368,6 +371,7 @@ def build_protocol_graph(context, usage):
         route_trace = dict(stage_id=stage.stage_id, round=round_no, target=target, reason=reason,
                            dispatched_tasks=deepcopy(tasks), state_update=state_update)
         if assessments:
+            from src.runtime import subquestion_collaboration
             route_trace['subquestion_routes'] = subquestion_collaboration.route_snapshot(assessments, reason)
         writer(dict(event_type='route_decided', node=None, cycle=round_no, payload=route_trace))
         return {'protocol_calls': outputs, 'stage_visits': visits, 'next_stage': target, 'limit_reached': limit_reached,

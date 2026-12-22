@@ -30,6 +30,7 @@ from src.runtime.service import RunService
 from src.runtime.sqlite_repository import SQLiteRunRepository
 from src.runtime.version import source_fingerprint, code_version
 from src.model_errors import REQUEST_RETRY_POLICY, request_errors
+from src.evaluation import compatibility
 
 
 def identity():
@@ -68,6 +69,8 @@ def archive_source(directory):
         files.extend((ROOT / folder).rglob('*.py'))
     files.extend((ROOT / 'system-design/agents').glob('*.json'))
     files.extend(ROOT.glob('requirements*.txt'))
+    files.extend((ROOT / 'environments').glob('*.lock'))
+    files.append(ROOT / compatibility.REGISTRY)
     files.append(ROOT / 'main.py')
     path = directory / 'source.zip'
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -85,10 +88,13 @@ def initialize(directory, config, records, manifest, definitions, provider):
     provenance = dict(created_at=utcnow(), identity=identity(), code_version=code_version(),
                       config_sha256=digest(config.frozen_config()), manifest_sha256=digest(manifest),
                       method_hashes={m: digest(d) for m, d in definitions.items()},
-                      source_archive_sha256=archive_source(directory), provider_sha256=provider,
+                      provider_sha256=provider,
                       execution='offline_test' if provider == 'offline_test' else 'real_model',
                       request_policy=dict(sdk_retries=0, transient_errors=dict(REQUEST_RETRY_POLICY), response_format='json_object',
                                           deepseek_thinking='disabled' if config.model.name.lower().startswith('deepseek') else 'not_sent'))
+    provenance['compatibility'] = compatibility.freeze(
+        directory, 'cli', compatibility.selected(definitions), provenance, current=provenance['identity'])
+    provenance['source_archive_sha256'] = sha256_file(directory / 'source.zip')
     atomic_json(directory / 'provenance.json', provenance)
     ledger = Ledger(directory)
     try: ledger.initialize(records, config)
@@ -110,8 +116,20 @@ def load_frozen(directory, *, for_execution=False, provider=None):
         raise ValueError('Frozen methods changed')
     if sha256_file(directory / 'source.zip') != provenance['source_archive_sha256']:
         raise ValueError('Source archive changed')
-    if for_execution and (identity() != provenance['identity'] or provider != provenance['provider_sha256']):
-        raise ValueError('Code, dependencies, template files or model endpoint changed; start a new experiment')
+    if for_execution:
+        if 'compatibility' in provenance:
+            try:
+                compatibility.verify(directory, provenance['compatibility'], 'cli',
+                    {k: v for k, v in provenance.items() if k not in ('compatibility', 'source_archive_sha256')},
+                    'cli', current=identity())
+            except ValueError as exc:
+                raise ValueError(f'Code, dependencies or frozen inputs: {exc}') from exc
+        elif (directory / 'conditions.json').exists() or 'schema_version' in provenance:
+            raise ValueError('Unknown experiment freeze format')
+        elif identity() != provenance['identity']:
+            raise ValueError('Code, dependencies or template files changed; restore the original environment')
+        if provider != provenance['provider_sha256']:
+            raise ValueError('Code, dependencies or model endpoint changed; start a new experiment')
     return config, records, definitions, provenance
 
 

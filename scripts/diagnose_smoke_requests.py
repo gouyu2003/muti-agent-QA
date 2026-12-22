@@ -47,6 +47,7 @@ class _PromptCaptured(Exception):
 def reconstruct(detail: dict) -> Probe:
     """Use the original phase code, replacing model construction and invocation."""
     import src.agents.answer_validator as validator
+    import src.runtime.debate_agent as debate_agent
     import src.runtime.protocol_agents as agents
     from src.runtime.protocol_runtime import execute_phase
 
@@ -86,6 +87,7 @@ def reconstruct(detail: dict) -> Probe:
         stack.enter_context(patch.object(validator, 'default_llm', lambda *_a, **_k: None))
         stack.enter_context(patch.object(validator, 'invoke_json', capture))
         stack.enter_context(patch.object(agents, 'invoke_json', capture))
+        stack.enter_context(patch.object(debate_agent, 'invoke_json', capture))
         try:
             execute_phase(stage, call['agent_id'], config, source, deepcopy(call['input']), None)
         except _PromptCaptured:

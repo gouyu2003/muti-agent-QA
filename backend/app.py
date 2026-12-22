@@ -33,7 +33,7 @@ from backend.knowledge_api import router as knowledge_router
 from backend.systems_api import router as systems_router
 from backend.systems_api import templates_router
 from backend.protocols_api import router as protocols_router
-from backend.evaluations_api import router as evaluations_router
+from backend import research_bridge
 from backend.chat_api import router as chat_router
 from src.runtime.chat_store import ChatStore
 from src.evaluation.platform_store import EvaluationFailure
@@ -124,7 +124,11 @@ app.include_router(knowledge_router)
 app.include_router(systems_router)
 app.include_router(templates_router)
 app.include_router(protocols_router)
-app.include_router(evaluations_router)
+if os.environ.get('MAQA_ROLE') == 'offline-tests' and os.environ.get('MAQA_DISABLE_MODEL_CALLS') == '1':
+    from backend.evaluations_api import router as evaluations_router
+    app.include_router(evaluations_router)
+else:
+    research_bridge.install(app)
 app.include_router(chat_router)
 
 app.add_middleware(

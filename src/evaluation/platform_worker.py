@@ -23,6 +23,7 @@ from src.observability import activity_snapshot, read_observations
 from dotenv import load_dotenv
 
 from src.evaluation.experiment import archive_source, identity
+from src.evaluation.compatibility import admit_platform
 from src.evaluation.experiment_config import ROOT, atomic_json, digest
 from src.evaluation.experiment_methods import build_context
 from src.evaluation.experiment_scores import score_detail
@@ -235,8 +236,7 @@ def _execute(store, job_id, *, retry_failed=False, service_factory=None, heartbe
         if heartbeat_start:
             heartbeat_start()
         row, frozen = store.frozen(job_id)
-        if identity() != frozen['identity']:
-            raise EvaluationFailure('执行环境与冻结任务不一致，请新建评测。')
+        admit_platform(directory, frozen, 'worker', identity())
         if service_factory is None:
             load_dotenv(ROOT / '.env')
             require_env(ENV_API_KEY)
@@ -245,6 +245,10 @@ def _execute(store, job_id, *, retry_failed=False, service_factory=None, heartbe
             provider = 'offline_test'
         provider_path = directory / 'execution.json'
         execution = dict(provider=provider, identity=frozen['identity'])
+        if 'compatibility' in frozen:
+            execution['compatibility'] = frozen['compatibility']
+            if not provider_path.exists() and (directory / 'tasks.sqlite3').exists():
+                raise EvaluationFailure('缺少核验材料，原始执行端点记录丢失。', 409)
         if provider_path.exists():
             if json.loads(provider_path.read_text(encoding='utf-8')) != execution:
                 raise EvaluationFailure('模型端点或执行环境已变化，请新建评测。')
@@ -264,7 +268,8 @@ def _execute(store, job_id, *, retry_failed=False, service_factory=None, heartbe
             if not is_existing:
                 ledger.initialize(frozen['records'], config)
                 atomic_json(directory / 'frozen.json', frozen)
-                archive_source(directory)
+                if 'compatibility' not in frozen:
+                    archive_source(directory)
             ledger.validate(frozen['records'], config)
             if ledger.attempts() and not (directory / 'runs.sqlite3').is_file():
                 raise EvaluationFailure('运行库缺失，拒绝重放任务。')

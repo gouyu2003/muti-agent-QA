@@ -16,9 +16,10 @@ from uuid import uuid4
 
 from src.evaluation.experiment_config import ROOT, digest
 from src.evaluation.experiment_store import utcnow
-from src.evaluation.gsm8k_platform import _lock
+from src.evaluation.benchmark_lock import _lock
 from src.evaluation.platform_store import EvaluationFailure, EvaluationStore
 from src.llm import DEFAULT_GENERATION_MODEL
+from src.evaluation import compatibility
 
 METHODS = {'single': (1, 1), 'reflection': (1, 2), 'majority': (6, 1), 'debate': (3, 2)}
 MANIFESTS = {
@@ -123,6 +124,26 @@ def _lock_path(root, job_id):
     return root / 'locks' / (job_id + '.lock')
 
 
+def _conditions(profile):
+    keys = ('manifest', 'selection', 'methods', 'fake', 'model', 'scoring')
+    return {k: profile[k] for k in keys}
+
+
+def _admit(root, job_id, profile, phase):
+    folder = root / 'freezes' / job_id
+    if 'compatibility' not in profile:
+        if folder.exists() or 'schema_version' in profile:
+            raise EvaluationFailure('缺少核验材料，未知冻结格式。', 409)
+        return
+    if digest({k: v for k, v in profile.items() if k != 'profile_sha256'}) != profile['profile_sha256']:
+        raise EvaluationFailure('冻结实验指纹异常，请核对实验记录。', 409)
+    compatibility.verify(folder, profile['compatibility'], 'mmlu', _conditions(profile), phase)
+    if profile['model'] != MODEL or profile['scoring'] != SCORING_VERSION:
+        raise EvaluationFailure('实验条件已变化，模型或评分配置不一致。', 409)
+    if load_manifest(profile['selection']) != profile['manifest']:
+        raise EvaluationFailure('实验条件已变化，原始题单不一致。', 409)
+
+
 def create_job(name, methods, selection, fake):
     if not name.strip() or not methods or set(methods) - METHODS.keys() or len(set(methods)) != len(methods):
         raise EvaluationFailure('请填写实验名称并选择有效且不重复的方法。')
@@ -133,8 +154,11 @@ def create_job(name, methods, selection, fake):
     job_id = 'mmlu_' + uuid4().hex
     profile = dict(manifest=manifest, selection=selection, methods=methods, fake=fake, model=MODEL,
                    scoring=SCORING_VERSION, code_sha256=CODE_SHA256)
-    profile['profile_sha256'] = digest(profile)
     root = jobs_root()
+    folder = root / 'freezes' / job_id
+    profile['compatibility'] = compatibility.freeze(folder, 'mmlu', methods, _conditions(profile))
+    profile['profile_sha256'] = digest(profile)
+    compatibility.atomic_json(folder / 'initial-profile.json', profile)
     with connection(root) as db:
         db.execute('INSERT INTO jobs VALUES (?,?,?,NULL,?)', (job_id, name.strip(), 'draft', json.dumps(profile)))
         db.executemany('INSERT INTO tasks VALUES (?,?,?,?,NULL)', [
@@ -256,6 +280,7 @@ def _execution_signature():
 def _worker(root, job_id, profile, client, guard):
     records = {record['question_id']: record for record in profile['manifest']['records']}
     try:
+        _admit(root, job_id, profile, 'worker')
         with connection(root) as db:
             tasks = db.execute("SELECT qid,method FROM tasks WHERE job_id=? AND state='pending' ORDER BY rowid",
                                (job_id,)).fetchall()
@@ -316,6 +341,15 @@ def start_job(job_id, allow_model_calls, *, resume_pending=False):
                     raise EvaluationFailure('待执行任务已有调用记录，请先核对账本。', 409)
             elif row['state'] not in ('draft', 'paused') or summary['can_resume_pending']:
                 raise EvaluationFailure('只能启动草稿或继续已暂停的实验。', 409)
+            _admit(root, job_id, profile, 'resume' if resume_pending else 'start')
+            if 'compatibility' in profile:
+                planned = [(str(r['question_id']), method) for method in profile['methods']
+                           for r in profile['manifest']['records']]
+                actual = [(str(r[0]), r[1]) for r in db.execute(
+                    'SELECT qid,method FROM tasks WHERE job_id=? ORDER BY rowid', (job_id,))]
+                if actual != planned or db.execute("""SELECT 1 FROM tasks t JOIN calls c USING(job_id,qid,method)
+                    WHERE t.job_id=? AND t.state='pending' LIMIT 1""", (job_id,)).fetchone():
+                    raise EvaluationFailure('待执行任务与冻结清单或调用账本冲突。', 409)
             if profile['code_sha256'] != CODE_SHA256:
                 compatible = (resume_pending and profile['code_sha256'] == PRE_RECOVERY_CODE_SHA256 and
                               _execution_signature() == PRE_RECOVERY_EXECUTION_SHA256)
@@ -373,6 +407,7 @@ def supplement_reflection_task(job_id, qid, *, allow_model_calls=False):
                                    WHERE job_id=? AND state!='completed'""", (job_id,)).fetchall()
         if row['state'] != 'interrupted' or [tuple(task) for task in unfinished] != [(qid, method, 'interrupted', None)]:
             raise EvaluationFailure('补跑要求原实验只有指定的 Reflection 题中断。', 409)
+        _admit(root, job_id, profile, 'supplement')
         original = db.execute("""SELECT round,agent,state,response FROM calls
                                   WHERE job_id=? AND qid=? AND method=?""", key).fetchall()
         if [tuple(call) for call in original] != [(0, 0, 'unknown', None)] or db.execute(

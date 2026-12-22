@@ -1,6 +1,12 @@
 """Offline tests must never use external network, including accidentally unpatched models."""
 import socket
+import os
 import pytest
+
+def pytest_configure(config):
+    if config.option.markexpr == 'not integration':
+        os.environ['MAQA_ROLE'] = 'offline-tests'
+        os.environ['MAQA_DISABLE_MODEL_CALLS'] = '1'
 
 
 @pytest.fixture(autouse=True)

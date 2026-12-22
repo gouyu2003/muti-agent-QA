@@ -5,7 +5,7 @@ This module never implements those algorithms or replays an unknown request.
 """
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -20,6 +20,8 @@ from uuid import uuid4
 
 from src.evaluation.experiment_config import ROOT, atomic_json, digest
 from src.evaluation.platform_store import EvaluationFailure, EvaluationStore
+from src.evaluation.benchmark_lock import _lock
+from src.evaluation import compatibility
 
 METHODS = {'single': 1, 'reflection': 2, 'majority': 6, 'debate': 6}
 FIXED = {'debug': 'train_debug_10.json', 'calibration': 'train_calibration_30.json', 'formal': 'questions_100.json'}
@@ -49,7 +51,7 @@ def python_path(root):
 
 def config_path(root, formal=False):
     if formal:
-        value = Path(os.environ.get('GSM_REPRO_FORMAL_CONFIG', ROOT / 'experiments' / 'gsm8k-formal-v2-20261111.json'))
+        value = series_dir() / 'formal.json'
         if not value.is_file():
             raise EvaluationFailure('正式测试须先完成第六步并配置 GSM_REPRO_FORMAL_CONFIG。', 409)
         return value
@@ -139,8 +141,13 @@ def core_identity(root):
     return value
 
 
-def verify_formal_lock(root, config):
-    conditions = Path(os.environ.get('GSM_REPRO_CONDITIONS', ROOT / 'docs' / '复现正式条件-v2-20261111.lock.json'))
+def series_dir():
+    return Path(os.environ.get('GSM_REPRO_SERIES_DIR') or EvaluationStore.resolve_root() / 'gsm8k-formal-v3')
+
+
+def verify_formal_lock(root, config, *, layered=False):
+    conditions = (series_dir() / 'conditions.lock.json' if layered else
+                  Path(os.environ.get('GSM_REPRO_CONDITIONS', ROOT / 'docs' / '复现正式条件-v2-20261111.lock.json')))
     try:
         raw = conditions.read_bytes()
         document = json.loads(raw.decode('utf-8'))
@@ -148,16 +155,18 @@ def verify_formal_lock(root, config):
         raise EvaluationFailure('正式条件文件缺失或无法读取，请完成第六步。', 409) from exc
     if hashlib.sha256(raw).hexdigest() != config.get('conditions_sha256'):
         raise EvaluationFailure('正式条件文件指纹不匹配，请重新冻结。', 409)
-    if document.get('schema_version') != 1 or document.get('purpose') != 'gsm8k-formal-freeze':
+    if document.get('schema_version') != (2 if layered else 1) or document.get('purpose') != 'gsm8k-formal-freeze':
         raise EvaluationFailure('正式条件文件格式无效。', 409)
     if document.get('formal_config') != {k: v for k, v in config.items() if k != 'conditions_sha256'}:
         raise EvaluationFailure('正式模型配置与冻结条件不一致。', 409)
     from src.evaluation.experiment import identity as platform_identity
-    if (document.get('core_identity') != core_identity(root) or
-            document.get('platform_identity') != platform_identity()):
+    current = platform_identity()
+    expected = compatibility.core('gsm', config['methods'], current) if layered else current
+    if (document.get('core_identity') != core_identity(root) or document.get('platform_identity') != expected):
         raise EvaluationFailure('代码或依赖与正式冻结版本不一致，请重新冻结后创建实验。', 409)
     if document.get('test_manifest_sha256') != FIXED_HASHES['formal']:
         raise EvaluationFailure('正式测试清单与冻结条件不一致。', 409)
+    return document
 
 
 def _manifest(root, selection, records):
@@ -228,7 +237,7 @@ def create_job(name, methods, selection, count, records, fake=False):
                 config.get('methods') != methods or config.get('repeats') != 1 or
                 config.get('backend') != 'openai_compatible'):
             raise EvaluationFailure('正式模型配置尚未冻结或验证。')
-        verify_formal_lock(root, config)
+        verify_formal_lock(root, config, layered=True)
     else:
         config.update(methods=methods, repeats=1, stage='development', backend='fake' if fake else 'openai_compatible')
     if not fake and not config.get('pricing', {}).get('confirmed'):
@@ -238,43 +247,26 @@ def create_job(name, methods, selection, count, records, fake=False):
     directory.mkdir(parents=True, exist_ok=False)
     atomic_json(directory / 'input-manifest.json', manifest)
     atomic_json(directory / 'input-config.json', config)
-    atomic_json(directory / 'platform.json', dict(name=name.strip(), selection=selection, fake=fake, state='draft', error=None,
-                                                   adapter_sha256=ADAPTER_SHA256,
-                                                   frontend_observations=[frontend_observation('created')]))
     plan_args = ['plan', '--config', directory / 'input-config.json', '--manifest', directory / 'input-manifest.json',
                  '--run-dir', directory / 'core']
     if not formal:
         plan_args.extend(['--limit', count])
     cli(root, *plan_args, env=_environment(False))
+    meta = dict(name=name.strip(), selection=selection, fake=fake, state='draft', error=None,
+                adapter_sha256=ADAPTER_SHA256, frontend_observations=[frontend_observation('created')])
+    meta['compatibility'] = compatibility.freeze(directory, 'gsm', methods, _inputs(directory, meta))
+    atomic_json(directory / 'platform.json', meta)
     # Keep platform metadata separate; the core owns every request and result.
     return view_job(job_id)
 
 
-@contextmanager
-def _lock(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a+b') as handle:
-        handle.seek(0, 2)
-        if not handle.tell():
-            handle.write(b'0'); handle.flush()
-        handle.seek(0)
-        try:
-            if os.name == 'nt':
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise EvaluationFailure('实验仍在运行，请稍后再操作。', 409) from exc
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == 'nt':
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+def _inputs(directory, meta):
+    files = ['core/profile.json', 'core/manifest.json', 'input-config.json', 'input-manifest.json']
+    try:
+        return dict(fake=meta['fake'], selection=meta['selection'],
+                    files={f: compatibility.sha(directory / f) for f in files})
+    except OSError as exc:
+        raise EvaluationFailure('缺少核验材料，复现配置或题单不存在。', 409) from exc
 
 
 def _metadata(directory):
@@ -350,6 +342,9 @@ def list_jobs():
 
 def _worker(job_id, root, directory, env, guard):
     try:
+        meta = _metadata(directory)
+        if 'compatibility' in meta:
+            compatibility.verify(directory, meta['compatibility'], 'gsm', _inputs(directory, meta), 'worker')
         while not (directory / 'stop.requested').exists():
             args = ['run', '--run-dir', directory / 'core', '--max-tasks', 1, '--allow-model-calls']
             if _metadata(directory)['selection'] == 'formal':
@@ -370,10 +365,10 @@ def _worker(job_id, root, directory, env, guard):
         guard.__exit__(None, None, None)
 
 
-def start_job(job_id, allow_model_calls):
+def start_job(job_id, allow_model_calls, *, preflight_only=False):
     directory = job_dir(job_id)
     meta = _metadata(directory)
-    if not meta['fake'] and not allow_model_calls:
+    if not meta['fake'] and not allow_model_calls and not preflight_only:
         raise EvaluationFailure('启动会调用真实模型并产生费用，请先确认。')
     if meta['state'] == 'completed':
         raise EvaluationFailure('实验已完成。', 409)
@@ -381,6 +376,14 @@ def start_job(job_id, allow_model_calls):
             ADAPTER_SHA256 != hashlib.sha256(Path(__file__).read_bytes()).hexdigest()):
         raise EvaluationFailure('平台适配代码已变化，请保留旧记录并创建新实验。', 409)
     root = core_root()
+    layered = 'compatibility' in meta
+    if layered:
+        compatibility.verify(directory, meta['compatibility'], 'gsm', _inputs(directory, meta), 'start')
+        profile = compatibility.read_json(directory / 'core/profile.json')
+        if profile['identity'] != core_identity(root):
+            raise EvaluationFailure('实验条件已变化，外部复现核心或依赖不同。', 409)
+    elif (directory / 'conditions.json').exists() or 'schema_version' in meta:
+        raise EvaluationFailure('缺少核验材料，未知复现任务格式。', 409)
     env = _environment(not meta['fake'])
     if not meta['fake']:
         reference = Path(os.environ.get('GSM_REPRO_REFERENCE_ENDPOINT', root / 'runs' / 'step4-20261110-134521' / 'main-train10' / 'endpoint.json'))
@@ -394,7 +397,13 @@ def start_job(job_id, allow_model_calls):
             raise EvaluationFailure('当前模型端点与训练验证端点不同，请先核对后端配置。', 409)
     if meta['selection'] == 'formal':
         profile = json.loads((directory / 'core' / 'profile.json').read_text(encoding='utf-8'))
-        verify_formal_lock(root, profile['config'])
+        lock = verify_formal_lock(root, profile['config'], layered=layered)
+        if layered:
+            if meta['fake'] or expected_endpoint != lock.get('reference_endpoint_sha256'):
+                raise EvaluationFailure('训练端点与正式条件不一致。', 409)
+            budget = cli(root, 'budget-status', '--campaign-id', profile['config']['campaign_id'], env=_environment(False))
+            if budget['blocked'] or str(budget['cap_cny']) != str(profile['config']['budget_cny']):
+                raise EvaluationFailure('正式预算不符或存在未确认费用。', 409)
     guard = _lock(directory / 'supervisor.lock')
     guard.__enter__()
     try:
@@ -404,6 +413,9 @@ def start_job(job_id, allow_model_calls):
         if (any(task['status'] in ('running', 'failed', 'interrupted') for task in tasks) or
                 any(call['status'] in ('started', 'unknown') for call in calls)):
             raise EvaluationFailure('存在失败或未确认的请求，请先核对记录和费用，不会自动继续。', 409)
+        if preflight_only:
+            guard.__exit__(None, None, None)
+            return dict(job_id=job_id, state=meta['state'], model_calls=0, tasks=len(tasks))
         (directory / 'stop.requested').unlink(missing_ok=True)
         _state(directory, 'running', frontend=frontend_observation('started'))
         thread = Thread(target=_worker, args=(job_id, root, directory, env, guard), daemon=True)

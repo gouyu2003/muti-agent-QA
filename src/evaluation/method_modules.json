@@ -1,0 +1,5 @@
+{
+  "lead": ["src/runtime/lead_agent.py"],
+  "debate": ["src/runtime/debate_agent.py"],
+  "subquestion_adaptive": ["src/runtime/subquestion_collaboration.py", "src/runtime/debate_agent.py"]
+}

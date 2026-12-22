@@ -15,6 +15,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.evaluation.experiment import identity
+from src.evaluation import compatibility
 from src.evaluation.experiment_config import ROOT, ExperimentConfig, ExperimentLimits, ModelConfig, digest
 from src.evaluation.experiment_methods import method_definition, configure_batch_retrieval, embedding_batch_estimate
 from src.evaluation.experiment_store import utcnow
@@ -351,7 +352,7 @@ class EvaluationStore:
         reference = list(definitions)[fields.reference_index] if fields.reference_index is not None else (
             'single_rag' if 'single_rag' in definitions else next(iter(definitions)))
         omitted = {'preflight_token'} | ({'retrieval_mode'} if not fields.retrieval_mode else set())
-        frozen = dict(schema_version=2, request=fields.model_dump(exclude=omitted), manifest=manifest,
+        frozen = dict(schema_version=3, request=fields.model_dump(exclude=omitted), manifest=manifest,
                       reference_method=reference, bank={k: v for k, v in bank.items() if k != 'records'},
                       records=records, definitions=definitions, identity=identity(), repeats=fields.repeats,
                       planned_tasks=len(records) * len(definitions) * fields.repeats)
@@ -361,6 +362,7 @@ class EvaluationStore:
 
     def preflight(self, fields, systems):
         frozen = self.prepare_job(fields, systems)
+        compatibility.core('platform', compatibility.selected(frozen['definitions']), frozen['identity'])
         return dict(token=digest(frozen), planned_tasks=frozen['planned_tasks'], sample_count=len(frozen['records']),
                     data_sha256=digest(frozen['records']), purpose=fields.purpose,
                     manifest=frozen['manifest'], request=frozen['request'], reference_method=frozen['reference_method'],
@@ -385,6 +387,9 @@ class EvaluationStore:
                 freeze_materials(definition['snapshot'], self.root / 'jobs' / job_id / 'materials')
                 definition['snapshot']['config_sha256'] = fingerprint(definition['snapshot'])
                 definition['sha256'] = digest({k: v for k, v in definition.items() if k != 'sha256'})
+        frozen['compatibility'] = compatibility.freeze(
+            self.root / 'jobs' / job_id, 'platform', compatibility.selected(frozen['definitions']),
+            compatibility.platform_inputs(frozen), current=frozen['identity'])
         frozen['sha256'] = digest(frozen)
         with self.connection() as db:
             from src.evaluation.platform_datasets import check_overlap, register
@@ -501,8 +506,7 @@ class EvaluationStore:
 
     def queue(self, job_id):
         row, frozen = self.frozen(job_id)
-        if identity() != frozen['identity']:
-            raise EvaluationFailure('源码、提示词或依赖已变化，请新建评测任务。', 409)
+        compatibility.admit_platform(self.root / 'jobs' / job_id, frozen, 'queue', identity())
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM job_catalog WHERE job_id=? AND archived=1', (job_id,)).fetchone():

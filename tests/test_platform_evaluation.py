@@ -490,7 +490,7 @@ def test_job_archive_and_delete_preserve_shared_data_and_respect_worker_locks(pa
         created = new_job(catalog)
         job_id = created['job_id']
         directory = catalog.job_directory(job_id)
-        directory.mkdir(parents=True)
+        directory.mkdir(parents=True, exist_ok=True)
         (directory / 'worker.log').write_text('evaluation trace', encoding='utf-8')
         worker_lock = experiment_lock(directory)
     elif path == 'gsm8k/jobs':
