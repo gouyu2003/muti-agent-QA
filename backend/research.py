@@ -1,5 +1,7 @@
 """Research service. No interactive database or knowledge workspace initialization."""
 import os
+from contextlib import asynccontextmanager
+import httpx
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -17,8 +19,14 @@ def internal(request: Request):
     authorize(request)
 
 
-app = FastAPI(dependencies=[Depends(internal)], docs_url=None, redoc_url=None, openapi_url=None)
-app.state.system_store = Releases()
+@asynccontextmanager
+async def lifespan(app):
+    with httpx.Client(trust_env=False, timeout=60) as client:
+        app.state.system_store = Releases(client)
+        yield
+
+
+app = FastAPI(lifespan=lifespan, dependencies=[Depends(internal)], docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(router)
 
 

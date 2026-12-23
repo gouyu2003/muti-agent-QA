@@ -24,8 +24,15 @@ export default function EvaluationDataPlan({ bank, purpose, onPurpose, manifest,
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
+    if (!bank) return
     let disposed = false
-    evaluationRequest<{ items: EvaluationManifest[] }>('/manifests').then(r => { if (!disposed) setItems(r.items ?? []) }).catch(e => { if (!disposed) setError(String(e)) })
+    queueMicrotask(async () => {
+      if (disposed) return
+      try {
+        const result = await evaluationRequest<{ items: EvaluationManifest[] }>('/manifests')
+        if (!disposed) setItems(result.items ?? [])
+      } catch (e) { if (!disposed) setError(String(e)) }
+    })
     return () => { disposed = true }
   }, [bank?.bank_id, bank?.version])
   async function action(fn: () => Promise<void>) {

@@ -156,9 +156,48 @@ def test_legacy_rules_never_fallback_and_unknown_remains_readable(monkeypatch):
     assert 'compatibility' not in read_json(folder / 'execution.json')
 
 
+def test_release_options_use_one_authenticated_request(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.research_bridge import install, release_options
+    monkeypatch.setenv('MAQA_APP_PORT', '8000')
+    monkeypatch.setenv('MAQA_SERVICE_TOKEN', 'test-only')
+    app = FastAPI()
+    install(app)
+    systems, key = published_custom_system()
+    app.state.system_store = systems
+    calls = []
+    with TestClient(app) as client:
+        assert client.get('/internal/releases?availability=true').status_code == 403
+        client.event_hooks['request'].append(lambda req: calls.append(req.url.path))
+        bridge = Releases(client)
+        result = release_options(bridge)
+        assert calls == ['/internal/releases']
+        assert result == release_options(systems)
+        assert result[0]['system_id'] == key and result[0]['available']
+        assert set(result[0]) == {'system_id', 'name', 'version', 'available', 'unavailable_reason'}
+        assert bridge.run_snapshot(key, 'v1')['system_ref']['system_id'] == key
+
+
+def test_list_only_reconciles_active_jobs(monkeypatch):
+    from backend import evaluations_api as api
+    from unittest.mock import Mock
+    catalog = Mock()
+    finished = dict(job_id='old', status='completed')
+    catalog.jobs.return_value = [finished, dict(job_id='live', status='running')]
+    catalog.job.return_value = dict(job_id='live', status='interrupted')
+    monkeypatch.setattr(api, 'store', lambda: catalog)
+    reconcile = Mock()
+    monkeypatch.setattr(api, 'reconcile', reconcile)
+    assert api.jobs()['items'] == [finished, catalog.job.return_value]
+    catalog.jobs.assert_called_once_with(include_archived=False)
+    reconcile.assert_called_once_with(catalog, 'live')
+    catalog.job.assert_called_once_with('live')
+
+
 def test_published_release_handoff_and_missing_material(monkeypatch):
     systems, key = published_custom_system()
-    bridge = Releases()
+    bridge = Releases(None)
     monkeypatch.setattr(bridge, 'fetch', lambda **args: systems.run_snapshot(args['system_id'], args['version']))
     store = EvaluationStore()
     bank = store.import_bank('Demo', '', questions(1, context=False))

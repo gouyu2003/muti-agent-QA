@@ -107,7 +107,8 @@ async def lifespan(app: FastAPI):
     app.state.knowledge_store = KnowledgeStore()
     app.state.knowledge_store.recover_interrupted()
     try:
-        yield
+        async with research_bridge.proxy_pool(app):
+            yield
     finally:
         del app.state.run_service
         del app.state.knowledge_store

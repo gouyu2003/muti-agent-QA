@@ -15,7 +15,7 @@ import type { StoredRunDetail } from './types'
 import { Plus, ChevronDown, ChevronRight } from 'lucide-react'
 import { ReloadOutlined, SearchOutlined } from './Icons'
 import EvaluationLibrary from './EvaluationLibrary'
-import EvaluationJobWorkspace, { EVALUATION_PURPOSE, EVALUATION_STATUS as STATUS } from './EvaluationJobWorkspace'
+import EvaluationJobWorkspace, { evaluationActive, EVALUATION_PURPOSE, EVALUATION_STATUS as STATUS } from './EvaluationJobWorkspace'
 import EvaluationJobActions from './EvaluationJobActions'
 import GSM8KEvaluation from './GSM8KEvaluation'
 import './evaluations.css'
@@ -30,6 +30,24 @@ const readWorkspace = (): Workspace => {
     benchmark === 'replay' || benchmark === 'gsm8k' || benchmark === 'archives' ? benchmark : 'tasks'
 }
 
+// Keep editor data local to this page. A refresh supersedes any pending read.
+function useEditorResource<T>(path: string) {
+  const [data, setData] = useState<T>()
+  const pending = useRef<Promise<T> | undefined>(undefined)
+  function load(force = false) {
+    if (!force && pending.current) return pending.current
+    const request = evaluationRequest<T>(path)
+    pending.current = request
+    request.then(value => {
+      if (pending.current === request) setData(value)
+    }, () => {
+      if (pending.current === request) pending.current = undefined
+    })
+    return request
+  }
+  return [data, load] as const
+}
+
 export default function EvaluationsView() {
   const [view, setView] = useState<Workspace>(readWorkspace)
   const [analysisRevision, setAnalysisRevision] = useState(0)
@@ -37,8 +55,11 @@ export default function EvaluationsView() {
   const [savingPlan, setSavingPlan] = useState(false)
   const [planName, setPlanName] = useState('对比实验方案')
   const detailBase = useRef<string | undefined>(undefined)
-  const [banks, setBanks] = useState<QuestionBank[]>([])
-  const [options, setOptions] = useState<EvaluationOptions>({ methods: [], systems: [] })
+  const [bankData, loadBanks] = useEditorResource<{ items: QuestionBank[] }>('/question-banks')
+  const [optionData, loadOptions] = useEditorResource<EvaluationOptions>('/options')
+  const banks = bankData?.items ?? []
+  const options: EvaluationOptions = optionData ?? { methods: [], systems: [] }
+  const [initialLoading, setInitialLoading] = useState(true)
   const [jobs, setJobs] = useState<EvaluationJob[]>([])
   const [job, setJob] = useState<EvaluationJob>()
   const [error, setError] = useState('')
@@ -107,7 +128,7 @@ export default function EvaluationsView() {
   function selectBank(value: string) { setBankKey(value); setManifest(undefined); setPreview([]); setSampleSize(null) }
   const dataReady = !!selectedBank && !!name.trim() && (purpose !== 'evaluation' || !!manifest)
   const targetsReady = selected.length > 0 && !invalidSystemSelection
-  const nextDisabled = busy || (step === 0 && !dataReady) || (step === 1 && !targetsReady) || (step === 2 && invalidPlan)
+  const nextDisabled = busy || (step === 0 && (!dataReady || !optionData)) || (step === 1 && !targetsReady) || (step === 2 && invalidPlan)
   function navigate(next: Workspace) {
     closeDetail()
     if (next === 'data' && !selectedBank && banks[0]) selectBank(`${banks[0].bank_id}:${banks[0].version}`)
@@ -145,16 +166,24 @@ export default function EvaluationsView() {
 
   async function refresh() {
     const request = ++refreshRequest.current
-    const [b, o, j] = await Promise.all([
-      evaluationRequest<{ items: QuestionBank[] }>('/question-banks'),
-      evaluationRequest<EvaluationOptions>('/options'),
-      evaluationRequest<{ items: EvaluationJob[] }>(showArchived ? '/jobs?include_archived=true' : '/jobs'),
-    ])
-    if (request !== refreshRequest.current) return
-    setBanks(b.items); setOptions(o); setJobs(j.items ?? [])
-    const target = new URLSearchParams(location.search).get('tasks_job')
-    setJob(current => current ?? (target ? j.items?.find(item => item.job_id === target) : j.items?.[0]))
-    if (target && !j.items?.some(item => item.job_id === target)) setError('找不到指定实验任务。')
+    try {
+      const { items } = await evaluationRequest<{ items: EvaluationJob[] }>(showArchived ? '/jobs?include_archived=true' : '/jobs')
+      if (request !== refreshRequest.current) return
+      setJobs(items)
+      const target = new URLSearchParams(location.search).get('tasks_job')
+      const match = target ? items.find(item => item.job_id === target) : items[0]
+      setJob(current => items.find(item => item.job_id === current?.job_id) ?? match)
+      if (target && !match) setError('找不到指定实验任务。')
+    } catch (e) {
+      if (request === refreshRequest.current) setError(message(e))
+    } finally {
+      if (request === refreshRequest.current) setInitialLoading(false)
+    }
+  }
+  async function refreshCurrent() {
+    if (view === 'data') await loadBanks(true)
+    else if (view === 'create') await Promise.all([loadBanks(true), loadOptions(true)])
+    else await refresh()
   }
   async function action(fn: () => Promise<void>) {
     actionInFlight.current = true; jobRequest.current += 1
@@ -163,10 +192,28 @@ export default function EvaluationsView() {
     finally { actionInFlight.current = false; jobRequest.current += 1; setBusy(false) }
   }
   const standalone = view === 'overview' || view === 'replay'
-  useEffect(() => { if (!standalone) refresh().catch(e => setError(message(e))) }, [showArchived, standalone])
-  useEffect(() => () => { detailRequest.current += 1; refreshRequest.current += 1 }, [])
   useEffect(() => {
-    if (!job || view !== 'tasks') return
+    if (standalone) return
+    // StrictMode immediately cleans up its first mount before this request starts.
+    let disposed = false
+    queueMicrotask(() => { if (!disposed) void refresh() })
+    return () => { disposed = true; refreshRequest.current += 1 }
+  }, [showArchived, standalone])
+  useEffect(() => {
+    if (view !== 'create' && view !== 'data') return
+    let disposed = false
+    const library = loadBanks().then(({ items }) => {
+      const first = items[0]
+      if (!disposed && first) setBankKey(current => current ?? `${first.bank_id}:${first.version}`)
+    })
+    Promise.all([library, view === 'create' && loadOptions()]).catch(e => {
+      if (!disposed) setError(message(e))
+    })
+    return () => { disposed = true }
+  }, [view])
+  useEffect(() => () => { detailRequest.current += 1 }, [])
+  useEffect(() => {
+    if (!job || view !== 'tasks' || !evaluationActive(job.status)) return
     let disposed = false
     async function load() {
       if (actionInFlight.current) return
@@ -179,10 +226,13 @@ export default function EvaluationsView() {
         }
       } catch (e) { if (!disposed && request === jobRequest.current) setError(message(e)) }
     }
-    void load()
-    const timer = window.setInterval(() => void load(), 3000)
-    return () => { disposed = true; window.clearInterval(timer) }
-  }, [job?.job_id, view])
+    async function poll() {
+      await load()
+      if (!disposed) timer = window.setTimeout(poll, 3000)
+    }
+    let timer = window.setTimeout(poll, 3000)
+    return () => { disposed = true; window.clearTimeout(timer) }
+  }, [job?.job_id, job?.status, view])
 
   function adopt(item: EvaluationJob) {
     closeDetail(); setJob(item); setNotice(''); setView('tasks')
@@ -228,7 +278,10 @@ export default function EvaluationsView() {
 
   async function loadPlan(request: Record<string, unknown>, planId?: string) {
     const targets = request.targets as { kind: string; method?: string; system_id?: string; version?: string }[]
-    const manifests = request.manifest_id ? await evaluationRequest<{ items: EvaluationManifest[] }>('/manifests') : { items: [] }
+    const [library, manifests] = await Promise.all([loadBanks(),
+      request.manifest_id ? evaluationRequest<{ items: EvaluationManifest[] }>('/manifests') : { items: [] },
+      loadOptions(),
+    ])
     const selectedManifest = manifests.items.find(m => m.manifest_id === request.manifest_id)
     const modelConfig = request.model as { name: string; temperature: number; max_tokens: number; output_retries: number } | null
     const number = (key: string, fallback: number) => typeof request[key] === 'number' ? request[key] as number : fallback
@@ -249,7 +302,7 @@ export default function EvaluationsView() {
     setLimits((request.limits as typeof limits) ?? { max_node_calls: 60, max_llm_calls: 40, max_reserved_tokens: 1000000, timeout_seconds: 600, node_timeout_seconds: 120 })
     setSavedPlanId(planId); setCopiedFromJobId(request.copied_from_job_id as string | undefined)
     setPreflight(undefined); closeDetail(); setStep(0); setView('create')
-    setError(!banks.some(b => b.bank_id === request.bank_id && b.version === request.bank_version) || (request.manifest_id && !selectedManifest)
+    setError(!library.items.some(b => b.bank_id === request.bank_id && b.version === request.bank_version) || (request.manifest_id && !selectedManifest)
       ? '源方案绑定的题库或清单在当前环境不可用，请重新选择并校验。' : '')
     setNotice('已载入新实验配置。请核对当前数据与版本并重新校验、冻结；原任务与原成绩保持不变。')
   }
@@ -264,7 +317,7 @@ export default function EvaluationsView() {
   return <ConfigProvider theme={{ cssVar: { key: 'evaluation-console' }, token: { controlHeight: 36, borderRadius: 8, fontSize: 14 }, components: { Button: { controlHeight: 36 }, Card: { bodyPadding: 22 } } }}>
     <main className="evaluations-page evaluation-console">
       <header className="evaluations-heading"><div><h1>批量评测</h1><p>从固定实验方案，到可追溯的对比结果</p></div><div className="evaluation-button-row">
-        <Button type="text" icon={<ReloadOutlined />} disabled={busy} onClick={() => view === 'analysis' || standalone ? setAnalysisRevision(n => n + 1) : void action(refresh)}>刷新列表</Button>
+        <Button type="text" icon={<ReloadOutlined />} disabled={busy} onClick={() => view === 'analysis' || standalone ? setAnalysisRevision(n => n + 1) : void action(refreshCurrent)}>刷新列表</Button>
         {!standalone && view !== 'create' && view !== 'mmlu-pro' && view !== 'analysis' && <Button type="primary" icon={<Plus size={16} aria-hidden="true" />} onClick={newExperiment}>新建实验</Button>}
       </div></header>
       {error && <Alert type="error" showIcon title={error} closable onClose={() => setError('')} />}
@@ -296,7 +349,8 @@ export default function EvaluationsView() {
           </Button>
         </Dropdown>
       </nav>
-      {view === 'tasks' && <div className="evaluation-task-layout">
+      {view === 'tasks' && initialLoading && <div role="status" aria-label="正在加载实验任务"><Skeleton active paragraph={{ rows: 6 }} /></div>}
+      {view === 'tasks' && !initialLoading && <div className="evaluation-task-layout">
         <aside className="evaluation-task-rail" aria-label="评测任务">
           <Input aria-label="搜索实验任务" prefix={<SearchOutlined />} placeholder="搜索名称或 ID" value={jobSearch} onChange={event => setJobSearch(event.target.value)} allowClear />
           <Select aria-label="任务状态筛选" allowClear placeholder="全部状态" value={jobStatus} onChange={setJobStatus} options={Object.entries(STATUS).map(([value, label]) => ({ value, label }))} />
@@ -313,7 +367,7 @@ export default function EvaluationsView() {
                 <span>{EVALUATION_PURPOSE[String(item.plan?.request.purpose)] ?? '历史未标用途'} · {item.targets.length} 个对比对象</span>
               </button>
               <EvaluationJobActions name={item.name} archived={item.archived} busy={busy}
-                active={['queued', 'running', 'stopping'].includes(item.status)}
+                active={evaluationActive(item.status)}
                 onArchive={() => void organizeJob(item, !item.archived)} onDelete={() => organizeJob(item)} />
             </div>)}</div>}
         </aside>
@@ -326,7 +380,7 @@ export default function EvaluationsView() {
           onOpenDetail={row => void openDetail(row)} /> : <section className="evaluation-panel evaluation-empty-workspace"><Empty description="新建实验或选择已有任务，查看对比结果" /></section>}
       </div>}
       {view === 'data' && <EvaluationLibrary banks={banks} selected={selectedBank} onSelect={selectBank} purpose={purpose} onPurpose={setPurpose} manifest={manifest} onManifest={setManifest}
-        onImported={async bank => { await refresh(); selectBank(`${bank.bank_id}:${bank.version}`) }} onUse={bank => { selectBank(`${bank.bank_id}:${bank.version}`); setStep(0); navigate('create') }} />}
+        onImported={async bank => { await loadBanks(true); selectBank(`${bank.bank_id}:${bank.version}`) }} onUse={bank => { selectBank(`${bank.bank_id}:${bank.version}`); setStep(0); navigate('create') }} />}
       {view === 'plans' && <section className="evaluation-panel"><EvaluationPlans request={payload} disabled={invalidPlan} jobId={job?.job_id} onLoad={loadPlan} /></section>}
       {view === 'archives' && <section className="evaluation-panel"><EvaluationArchives onOpenDetail={(row, base) => void openDetail(row, base)} /></section>}
       {view === 'overview' && <ResultsOverview key={analysisRevision} />}
@@ -334,7 +388,8 @@ export default function EvaluationsView() {
       {view === 'gsm8k' && <GSM8KEvaluation />}
       {view === 'mmlu-pro' && <GSM8KEvaluation benchmark="mmlu-pro" />}
       {view === 'analysis' && <PreliminaryAnalysis key={analysisRevision} onTrace={(run_id, base) => void openDetail({ run_id }, base)} />}
-      {view === 'create' && <section className="evaluation-editor" aria-label="新建实验配置">
+      {view === 'create' && !bankData && !error && <div role="status" aria-label="正在加载题库"><Skeleton active /></div>}
+      {view === 'create' && bankData && <section className="evaluation-editor" aria-label="新建实验配置">
         <div className="evaluation-breadcrumb"><Button type="link" onClick={() => navigate('tasks')}>实验任务</Button><ChevronRight size={14} aria-hidden="true" /><span>新建实验</span></div>
         <h2>{copiedFromJobId ? '从既有方案创建新实验' : '配置对比实验'}</h2>
         <Steps current={step} size="small" onChange={value => value < step && setStep(value)} items={['数据与清单', '对比对象', '实验设置', '校验与创建'].map((title, index) => ({ title, disabled: index > step }))} />
@@ -439,7 +494,7 @@ export default function EvaluationsView() {
             {planned > 30000 && <Alert type="warning" showIcon title="每个任务最多 30,000 项问答，请减少题数、对象或重复次数。" />}
             <footer className="evaluation-editor-footer"><Button type="text" disabled={invalidPlan} onClick={() => setSavingPlan(true)}>保存为方案</Button><div className="evaluation-button-row">
               <Button disabled={busy} onClick={() => step === 0 ? navigate('tasks') : setStep(step - 1)}>{step === 0 ? '取消' : '上一步'}</Button>
-              {step < 3 ? <Button type="primary" disabled={nextDisabled} onClick={() => setStep(step + 1)}>下一步</Button> : <>
+              {step < 3 ? <Button type="primary" loading={!optionData && !error} disabled={nextDisabled} onClick={() => setStep(step + 1)}>下一步</Button> : <>
           <Button type="primary" disabled={invalidPlan || !checkedPlan}
             onClick={() => void action(async () => {
               const created = await evaluationRequest<EvaluationJob>('/jobs', 'POST', {

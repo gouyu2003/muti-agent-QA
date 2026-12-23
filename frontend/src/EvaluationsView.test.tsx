@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ConfigProvider } from 'antd'
 import EvaluationsView from './EvaluationsView'
@@ -54,6 +55,17 @@ function mockSelectedJob(selected: EvaluationJob) {
     return original(path, method, body)
   })
 }
+
+it('loads completed tasks once in StrictMode and defers editor requests until needed', async () => {
+  mockSelectedJob({ ...job, status: 'completed' })
+  render(<StrictMode><EvaluationsView /></StrictMode>)
+  await screen.findByRole('button', { name: /Comparison/ })
+  const calls = () => vi.mocked(evaluationRequest).mock.calls.map(([path]) => path)
+  expect(calls()).toEqual(['/jobs'])
+  fireEvent.click(screen.getByRole('button', { name: '新建实验' }))
+  await screen.findByRole('textbox', { name: '任务名称' })
+  await waitFor(() => expect(calls()).toEqual(['/jobs', '/question-banks', '/options', '/manifests']))
+})
 
 async function beginExperiment() {
   await screen.findByRole('button', { name: /Comparison/ })

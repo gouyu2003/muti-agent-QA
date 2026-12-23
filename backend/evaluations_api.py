@@ -11,7 +11,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.evaluation.experiment_config import METHODS
-from src.evaluation.platform_store import EvaluationStore, JobRequest, EvaluationFailure, published_snapshot
+from backend.research_bridge import release_options
+from src.evaluation.platform_store import EvaluationStore, JobRequest, EvaluationFailure
 from src.evaluation.platform_worker import exported_csv, reconcile, start_job, stop_job
 from src.runtime.sqlite_repository import SQLiteRunRepository
 from src.evaluation.platform_datasets import (ManifestRequest, SplitRequest, ExposureRequest,
@@ -421,30 +422,26 @@ def preflight(body: JobRequest, request: Request):
 
 @router.get('/options')
 def options(request: Request):
-    systems = []
-    for item in request.app.state.system_store.list():
-        for version in item['versions']:
-            reason = None
-            try:
-                published_snapshot(request.app.state.system_store, item['system_id'], version['version'])
-            except EvaluationFailure as exc:
-                reason = str(exc)
-            systems.append(dict(system_id=item['system_id'], version=version['version'], name=version['name'],
-                                available=reason is None, unavailable_reason=reason))
-    return dict(methods=METHODS, systems=systems)
+    return dict(methods=METHODS, systems=release_options(request.app.state.system_store))
 
 
 @router.get('/jobs')
 def jobs(include_archived: bool = False):
     catalog = store()
-    items = catalog.jobs(include_archived=include_archived)
-    for item in items:
+    items = []
+    for item in catalog.jobs(include_archived=include_archived):
+        if item['status'] not in ('queued', 'running', 'stopping'):
+            items.append(item)
+            continue
         try:
             reconcile(catalog, item['job_id'])
+            current = catalog.job(item['job_id'])
+            if include_archived or not current.get('archived'):
+                items.append(current)
         except EvaluationFailure as exc:
             if exc.status != 404:
                 raise
-    return {'items': catalog.jobs(include_archived=include_archived)}
+    return {'items': items}
 
 
 @router.post('/jobs', status_code=201)
