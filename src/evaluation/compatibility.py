@@ -133,8 +133,9 @@ def _git_code_version():
 
 
 def observe():
-    from .gsm8k_platform import frontend_fingerprint
-    return dict(code=_git_code_version(), frontend=frontend_fingerprint(), executable=sys.executable)
+    from .gsm8k_platform import frontend_observation
+    return dict(code=_git_code_version(), frontend=frontend_observation('audit')['sha256'],
+                executable=sys.executable)
 
 
 def freeze(directory, kind, methods, inputs, *, current=None):

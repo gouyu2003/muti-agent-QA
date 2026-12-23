@@ -53,7 +53,7 @@ def config_path(root, formal=False):
     if formal:
         value = series_dir() / 'formal.json'
         if not value.is_file():
-            raise EvaluationFailure('正式测试须先完成第六步并配置 GSM_REPRO_FORMAL_CONFIG。', 409)
+            raise EvaluationFailure('正式测试须先完成第六步，请核对 GSM_REPRO_SERIES_DIR 下的 formal.json 和条件锁。', 409)
         return value
     default = root / 'configs' / 'step4-20261110-134521' / 'main-single.json'
     path = Path(os.environ.get('GSM_REPRO_CONFIG', default))
@@ -308,7 +308,11 @@ def view_job(job_id, *, include_calls=False):
     counts = {k: sum(t['status'] == k for t in tasks) for k in ('pending', 'running', 'completed', 'failed', 'interrupted')}
     state = meta['state']
     if state in ('running', 'stopping') and not _threads.get(job_id) and not _core_busy(directory):
-        state = 'interrupted'
+        # The worker can persist its final state and exit while we read the ledger.
+        meta = _metadata(directory)
+        state = meta['state']
+        if state in ('running', 'stopping') and not _threads.get(job_id):
+            state = 'interrupted'
     results = [json.loads(t['result_json']) for t in tasks if t['result_json']]
     report_file = directory / 'core' / 'report.json'
     report = json.loads(report_file.read_text(encoding='utf-8')) if report_file.is_file() else None

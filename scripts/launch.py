@@ -113,17 +113,22 @@ class Platform:
         path = {'APP': '/api/v1/health', 'WEB': '/', 'RESEARCH': '/internal/ready'}[role]
         headers = {'x-maqa-service': self.env['MAQA_SERVICE_TOKEN']} if role == 'RESEARCH' else {}
         with httpx.Client(trust_env=False, timeout=3) as client:
-            deadline = time.monotonic() + 60
+            # Both Python services import their own dependency trees on first boot.
+            timeout = 60 if role == 'WEB' else 180
+            deadline = time.monotonic() + timeout
+            last_error = '未收到响应'
             while time.monotonic() < deadline:
                 if self.children[role].poll() is not None:
                     raise RuntimeError(f'{role} 进程已退出，请检查日志。')
                 try:
-                    if client.get(f'http://127.0.0.1:{self.ports[role]}{path}', headers=headers).is_success:
+                    response = client.get(f'http://127.0.0.1:{self.ports[role]}{path}', headers=headers)
+                    if response.is_success:
                         return
-                except httpx.HTTPError:
-                    pass
+                    last_error = f'HTTP {response.status_code}'
+                except httpx.HTTPError as exc:
+                    last_error = type(exc).__name__
                 time.sleep(.5)
-        raise RuntimeError(f'{role} 未就绪。')
+        raise RuntimeError(f'{role} 等待 {timeout} 秒后仍未就绪，最后检查结果为 {last_error}。')
 
     def launch(self):
         for role in self.ports:

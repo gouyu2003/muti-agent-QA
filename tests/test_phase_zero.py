@@ -59,6 +59,39 @@ def test_new_freeze_has_archive_and_a_separate_registry(monkeypatch, tmp_path):
     assert any(not e['permitted'] for e in events)
 
 
+@pytest.mark.parametrize('module, marker, addition', [
+    ('protocols_v2.py', '    return results + [',
+     "    results.append(dict(results[0], template_id='independent'))\n"),
+    ('protocol_runtime.py', "    local = local_state(input_data['question'], input_data['reads'],",
+     "    if stage.kind == 'independent':\n        return {}\n"),
+])
+def test_debate_shared_protocol_edits_require_review(monkeypatch, tmp_path, module, marker, addition):
+    """The file-level guard also catches additions outside Debate's execution path."""
+    store = EvaluationStore()
+    key = new_job(store, methods=['debate'], records=questions(1))['job_id']
+    calls = fake_graph_phases(monkeypatch)
+    directory = store.job_directory(key)
+    shutil.copytree(checks.ROOT / 'src', tmp_path / 'src', ignore=shutil.ignore_patterns('__pycache__'))
+    monkeypatch.setattr(checks, 'ROOT', tmp_path)
+    path = tmp_path / 'src/runtime' / module
+    original = path.read_bytes()
+    assert original.count(marker.encode()) == 1
+    changed = original.replace(marker.encode(), (addition + marker).encode())
+    compile(changed, str(path), 'exec')
+
+    path.write_bytes(changed)
+    with pytest.raises(EvaluationFailure, match=module):
+        store.queue(key)
+    path.write_bytes(original)
+    store.queue(key)
+    path.write_bytes(changed)
+    with pytest.raises(EvaluationFailure, match=module):
+        execute(store, key, service_factory=RunService)
+    assert not calls and not (directory / 'tasks.sqlite3').exists()
+    events = [read_json(p) for p in (directory / 'admissions').glob('*.json')]
+    assert {'queue', 'worker'} <= {e['phase'] for e in events if not e['permitted']}
+
+
 def test_change_after_queue_and_mixed_methods(monkeypatch):
     store = EvaluationStore()
     key = new_job(store, methods=['lead', 'debate'], records=questions(1))['job_id']

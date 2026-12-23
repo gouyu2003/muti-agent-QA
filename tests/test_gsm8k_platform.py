@@ -89,7 +89,7 @@ def test_missing_credentials_prevent_real_start_without_creating_calls(core, mon
 
 
 def test_formal_evaluation_requires_frozen_config(core, monkeypatch):
-    monkeypatch.setenv('GSM_REPRO_FORMAL_CONFIG', str(core / 'configs' / 'no-such-formal-config.json'))
+    monkeypatch.setenv('GSM_REPRO_SERIES_DIR', str(gsm.jobs_root().parent / 'missing-series'))
     with pytest.raises(EvaluationFailure, match='第六步'):
         gsm.create_job('formal', list(gsm.METHODS), 'formal', 100, None)
     with pytest.raises(EvaluationFailure, match='不允许使用假模型'):
@@ -156,6 +156,30 @@ def test_unreadable_frontend_is_recorded_without_blocking(core, monkeypatch):
     result = wait_job(job['job_id'])
     assert result['state'] == 'completed'
     assert [x['sha256'] for x in result['frontend_observations']] == [None, None]
+    folder = gsm.job_dir(job['job_id'])
+    assert json.loads((folder / 'conditions.json').read_bytes())['observed']['frontend'] is None
+    events = [json.loads(p.read_bytes()) for p in (folder / 'admissions').glob('*.json')]
+    assert {e['phase'] for e in events if e['permitted']} == {'start', 'worker'}
+    assert all(e['observed']['frontend'] is None for e in events)
+
+
+def test_job_view_rechecks_worker_exit_during_ledger_read(core, monkeypatch):
+    job_id = gsm.create_job('pause race', ['single'], 'debug', 1, None, fake=True)['job_id']
+    directory = gsm.job_dir(job_id)
+    gsm._state(directory, 'stopping')
+    monkeypatch.setitem(gsm._threads, job_id, object())
+    read_db = gsm._read_db
+
+    def finish_while_reading(folder):
+        gsm._state(folder, 'paused')
+        gsm._threads.pop(job_id)
+        return read_db(folder)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gsm, '_read_db', finish_while_reading)
+        assert gsm.view_job(job_id)['state'] == 'paused'
+    gsm._state(directory, 'running')
+    assert gsm.view_job(job_id)['state'] == 'interrupted'
 
 
 def test_changed_platform_adapter_refuses_to_start(core):
